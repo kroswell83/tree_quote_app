@@ -1037,6 +1037,8 @@
   window.addTree=function(){currentQuote.trees.push({id:uid(),type:state.treeTypes[0],qty:1,height:'',dbh:'',canopy:'',haul:'Yes',hazardCount:1,removalRisky:'No',services:{}}); scheduleSave(); renderAll();}
   window.removeTree=id=>{currentQuote.trees=currentQuote.trees.filter(t=>t.id!==id); scheduleSave(); renderAll();}
   window.updateTree=(id,field,value)=>{const t=currentQuote.trees.find(x=>x.id===id); if(!t)return; t[field]=value; scheduleSave(); renderAll();}
+  window.updateTreeManualPrice=(id,value)=>{const t=currentQuote.trees.find(x=>x.id===id); if(!t)return; t.manualPrice=value; scheduleSave(); renderAll();}
+  window.clearTreeManualPrice=(id)=>{const t=currentQuote.trees.find(x=>x.id===id); if(!t)return; t.manualPrice=''; scheduleSave(); renderAll();}
   window.toggleTreeCollapsed=id=>{const t=currentQuote.trees.find(x=>x.id===id); if(!t)return; t.collapsed=!t.collapsed; scheduleSave(); renderAll();}
   window.toggleService=(id,service,checked)=>{const t=currentQuote.trees.find(x=>x.id===id); if(!t)return; t.services=t.services||{}; t.services[service]=checked; scheduleSave(); renderAll();}
   window.updateSetting=(field,value)=>{
@@ -1089,6 +1091,15 @@
     if(!(TRIM_RECIPES[scope]||[]).includes('deadwood'))return 0;
     return voteMinutes(state.settings.components.deadwood||defaultComponents.deadwood,t);
   }
+  // optional manual price override for a whole tree card (qty already included).
+  // blank / non-numeric / negative => inactive (price by the numbers). 0 or more => active override.
+  function manualPriceOf(t){
+    const raw=(t&&t.manualPrice!==undefined&&t.manualPrice!==null)?String(t.manualPrice).trim():'';
+    if(raw==='')return{active:false,value:0};
+    const n=Number(raw);
+    if(!isFinite(n)||n<0)return{active:false,value:0};
+    return{active:true,value:n};
+  }
   function treeCalc(t){
     const qty=treeQty(t);
     const S=state.settings, std=Number(S.standardRate||0), rsk=Number(S.riskyRate||0), sp=speciesFactor(t);
@@ -1113,12 +1124,15 @@
     const baseHrs=baseMin/60, haulHrs=haulMin/60;
     const base=baseHrs*qty, haulHours=haulHrs*qty;
     const treeLabor=laborPerMin*qty, haulLabor=haulLaborPer*qty;
-    return{qty,sp,perTreeBase:baseHrs,perTreeHaulHours:haulHrs,riskyHrs:(riskyMin/60)*qty,riskyUplift:(rsk-std)*(riskyMin/60)*qty,base,haulHours,treeLabor,haulLabor,total:treeLabor+haulLabor,missingDims:!hasDims(t)&&!!(t.services&&Object.values(t.services).some(Boolean))};
+    const calcTotal=treeLabor+haulLabor;
+    const mp=manualPriceOf(t);
+    const total=mp.active?mp.value:calcTotal;
+    return{qty,sp,perTreeBase:baseHrs,perTreeHaulHours:haulHrs,riskyHrs:(riskyMin/60)*qty,riskyUplift:(rsk-std)*(riskyMin/60)*qty,base,haulHours,treeLabor,haulLabor,calcTotal,manualActive:mp.active,manualPrice:mp.value,total,missingDims:!hasDims(t)&&!!(t.services&&Object.values(t.services).some(Boolean))};
   }
-  function allCalc(){let base=0,haul=0,treeLabor=0,haulLabor=0; currentQuote.trees.forEach(t=>{const c=treeCalc(t);base+=c.base;haul+=c.haulHours;treeLabor+=c.treeLabor;haulLabor+=c.haulLabor}); const subtotal=treeLabor+haulLabor; return{base,haul,treeLabor,haulLabor,subtotal,total:Math.max(subtotal,state.settings.minCharge),treeCount:totalTreeCount()}}
+  function allCalc(){let base=0,haul=0,treeLabor=0,haulLabor=0,effTotal=0,anyManual=false; currentQuote.trees.forEach(t=>{const c=treeCalc(t);base+=c.base;haul+=c.haulHours;treeLabor+=c.treeLabor;haulLabor+=c.haulLabor;effTotal+=c.total;if(c.manualActive)anyManual=true}); const subtotal=effTotal; const total=anyManual?subtotal:Math.max(subtotal,state.settings.minCharge); return{base,haul,treeLabor,haulLabor,subtotal,total,anyManual,treeCount:totalTreeCount()}}
   function selectedServices(){const set=new Set(); currentQuote.trees.forEach(t=>services.forEach(s=>{if(t.services&&t.services[s])set.add(s)})); return [...set];}
   function makeCustomerQuote(){const c=activeCustomer(); const calc=allCalc(); const svc=selectedServices(); let lines=[]; lines.push('TREE SERVICE QUOTE'); lines.push(''); if(c){lines.push('Customer: '+(c.name||'')); lines.push('Property: '+(c.address||'')); if(c.phone)lines.push('Phone: '+c.phone); if(c.email)lines.push('Email: '+c.email); lines.push('');} const qn=(currentQuote.name||'').trim(); if(qn&&qn.toLowerCase()!=='new quote'){lines.push('Quote: '+qn); lines.push('');} lines.push('Services Included:'); if(svc.length)svc.forEach(s=>lines.push('- '+s)); else lines.push('- No services selected'); lines.push(''); lines.push('Tree count: '+totalTreeCount()); lines.push('Debris haul away: '+(currentQuote.trees.some(t=>t.haul==='Yes')?'Included where selected':'Not included')); lines.push(''); lines.push('Quote Price: '+money(calc.total)); const notes=String(state.settings.quoteNotes||'').trim(); if(notes){lines.push(''); lines.push('Notes:'); notes.split(/\r?\n/).filter(Boolean).forEach(n=>lines.push('- '+n.replace(/^[-•]\s*/,'')));} return lines.join('\n');}
-  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY','Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${trimScopeOf(t)})`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)} | Haul hrs: ${tc.haulHours.toFixed(2)} | Total: ${money(tc.total)}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
+  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY','Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${trimScopeOf(t)})`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)} | Haul hrs: ${tc.haulHours.toFixed(2)} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
   function makeToken(){
     // long unguessable token: 48 hex chars. Hex only, so no +/-_ to trip URLs or regex.
     const bytes=new Uint8Array(24); crypto.getRandomValues(bytes);
@@ -1225,6 +1239,9 @@
           ${trimOn?`<label>Trim scope</label><select onchange="updateTree('${t.id}','trimScope',this.value)">${TRIM_SCOPES.map(k=>`<option value="${esc(k)}" ${k===trimScopeOf(t)?'selected':''}>${esc(scopeLabel(k))}</option>`).join('')}</select>`:''}
           ${hazardOn?`<label>Number of hazard limbs</label><input type="number" min="1" step="1" value="${hazardCount(t)}" oninput="updateTree('${t.id}','hazardCount',this.value)">`:''}
           ${removalOn?`<label>Difficult landing or tight drop zone?</label><select onchange="updateTree('${t.id}','removalRisky',this.value)"><option ${t.removalRisky!=='Yes'?'selected':''}>No</option><option ${t.removalRisky==='Yes'?'selected':''}>Yes</option></select><p class="small">Yes bills the removal hours at the risky rate. Trimming and haul are not affected.</p>`:''}
+          <label>Set price manually (optional)</label>
+          <div class="row"><div><input type="number" min="0" step="1" placeholder="Leave blank to use calculated" value="${c.manualActive?c.manualPrice:''}" onchange="updateTreeManualPrice('${t.id}',this.value)"></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="small">Calculated: <b>${money(c.calcTotal)}</b></span>${c.manualActive?`<button class="btn" style="padding:6px 9px;font-size:12px" onclick="clearTreeManualPrice('${t.id}')">Use calculated</button>`:''}</div></div>
+          <p class="small">For when you cut a deal. This sets the price for the whole tree card (quantity included). Hours stay the same, so the schedule is unaffected. A manual price on any tree turns off the minimum-charge floor for the quote.</p>
           <div class="divider"></div>
           <div class="tree-actions"><p class="small" style="flex:1">Internal: qty ${c.qty} • ${esc(t.type||'')} ${c.sp.toFixed(2)}x • tree hrs ${c.base.toFixed(2)} • haul hrs ${c.haulHours.toFixed(2)} ${c.riskyHrs>0?` • ${c.riskyHrs.toFixed(2)}h at risky rate (+${money(c.riskyUplift)})`:' • all standard rate'}</p><button class="btn bad" onclick="removeTree('${t.id}')">Remove Tree</button></div>
         </div>`;
@@ -1290,7 +1307,7 @@
     if(eb)eb.disabled=false;
   }
   function renderSummary(){const c=allCalc();
-    applyQuoteLock(); $('quoteName').value=currentQuote.name||''; $('quoteStatus').value=currentQuote.status||'Draft'; $('grandTotal').textContent=money(c.total); $('treeCount').textContent=c.treeCount+' trees'; $('hoursTotal').textContent=c.base.toFixed(2)+' tree hrs'; $('haulHoursTotal').textContent=c.haul.toFixed(2)+' haul hrs'; $('treeLabor').textContent=money(c.treeLabor); $('haulLabor').textContent=money(c.haulLabor); $('minChargeText').textContent=money(state.settings.minCharge); $('customerQuoteText').value=makeCustomerQuote(); $('internalSummaryText').value=makeInternalSummary();}
+    applyQuoteLock(); $('quoteName').value=currentQuote.name||''; $('quoteStatus').value=currentQuote.status||'Draft'; $('grandTotal').textContent=money(c.total); $('treeCount').textContent=c.treeCount+' trees'; $('hoursTotal').textContent=c.base.toFixed(2)+' tree hrs'; $('haulHoursTotal').textContent=c.haul.toFixed(2)+' haul hrs'; $('treeLabor').textContent=money(c.treeLabor); $('haulLabor').textContent=money(c.haulLabor); $('minChargeText').textContent=money(state.settings.minCharge)+(c.anyManual?' — off (manual pricing)':''); $('customerQuoteText').value=makeCustomerQuote(); $('internalSummaryText').value=makeInternalSummary();}
   function renderAll(){renderCustomers(); renderCustomerDetails(); renderQuoteCustomer(); renderTrees(); renderSettings(); renderTreeTypes(); renderSummary(); renderTeamAccess(); if(!$('followup').classList.contains('hidden'))renderFollowUp(); if($('schedule')&&!$('schedule').classList.contains('hidden'))renderSchedule();}
   function esc(s){return String(s??'').replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))}
   function attr(s){return String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')}
