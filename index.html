@@ -1250,7 +1250,7 @@
   }
   function rateRow(label,rate,onh,onc,ond,bold){
     const nm=label?`<div style="font-weight:700;color:var(--ink);font-size:14px;margin:8px 0 2px">${esc(label)}</div>`:'';
-    return `${nm}<div class="three"><div><label>min / height-ft</label><input type="number" step="0.5" min="0" value="${rate.h}" oninput="${onh}"></div><div><label>min / canopy-ft</label><input type="number" step="0.5" min="0" value="${rate.c}" oninput="${onc}"></div><div><label>min / DBH-in</label><input type="number" step="0.5" min="0" value="${rate.d}" oninput="${ond}"></div></div>`;
+    return `${nm}<div class="three"><div><label>min / height-ft</label><input type="number" step="0.05" min="0" value="${rate.h}" oninput="${onh}"></div><div><label>min / canopy-ft</label><input type="number" step="0.05" min="0" value="${rate.c}" oninput="${onc}"></div><div><label>min / DBH-in</label><input type="number" step="0.05" min="0" value="${rate.d}" oninput="${ond}"></div></div>`;
   }
   function hourLabel(h){h=Number(h); const ap=h>=12?'PM':'AM'; const h12=((h+11)%12)+1; return h12+':00 '+ap;}
   function renderSettings(){
