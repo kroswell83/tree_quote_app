@@ -134,7 +134,7 @@
       <div class="divider"></div>
       <h3>Customer-facing quote</h3>
       <p class="small">No hourly rates or man-hour breakdowns are shown here.</p>
-      <div id="lockedBanner" class="ok hidden" style="margin-bottom:10px">This quote has been <b id="lockStatusWord">sent</b> to the customer and is locked. Tap <b>Edit</b> to change it — it will return to Draft, the old link will stop working, and you'll re-send for approval.</div><div class="actions"><button class="btn primary hidden" id="editQuoteBtn" onclick="unlockQuoteForEdit()">Edit</button><button class="btn primary" onclick="emailQuote()">Email to Customer</button><button class="btn good hidden" id="markApprovedBtn" onclick="markCurrentQuoteApproved()">Mark Approved (verbal OK)</button><button class="btn" onclick="refreshQuoteStatus(this)">Refresh Status</button><button class="btn" onclick="copyCustomerQuote()">Copy Customer Quote</button><button class="btn" onclick="printCustomerQuote()">Print</button></div>
+      <div id="lockedBanner" class="ok hidden" style="margin-bottom:10px">This quote has been <b id="lockStatusWord">sent</b> to the customer and is locked. Tap <b>Edit</b> to change it — it will return to Draft, the old link will stop working, and you'll re-send for approval.</div><div class="actions"><button class="btn primary hidden" id="editQuoteBtn" onclick="unlockQuoteForEdit()">Edit</button><button class="btn primary" onclick="emailQuote()">Email to Customer</button><button class="btn good hidden" id="markApprovedBtn" onclick="markCurrentQuoteApproved()">Mark Approved</button><button class="btn" onclick="refreshQuoteStatus(this)">Refresh Status</button><button class="btn" onclick="copyCustomerQuote()">Copy Customer Quote</button><button class="btn" onclick="printCustomerQuote()">Print</button></div>
       <textarea id="customerQuoteText" rows="14" style="margin-top:10px" readonly></textarea>
       <div class="divider"></div>
       <h3>Internal summary</h3>
@@ -622,21 +622,45 @@
   // Manual approval (customer said yes in person / on the phone). Silent by design:
   // no email to the customer and no team alert. Tagged so it can be told apart from a link click.
   function stampVerbalApproval(q){q.status='Approved'; q.approvedAt=new Date().toISOString(); q.approvedVia='verbal';}
+  // customer-facing text for any saved quote (makeCustomerQuote reads the open quote, so borrow it briefly)
+  function customerQuoteTextFor(c,q){
+    const keepQ=currentQuote, keepC=activeCustomerId;
+    try{currentQuote=clone(q); activeCustomerId=c.id; return makeCustomerQuote();}
+    finally{currentQuote=keepQ; activeCustomerId=keepC;}
+  }
+  function approveConfirmText(c){
+    const to=(c&&c.email||'').trim();
+    return 'Mark this quote approved? It moves to Ready to Schedule.\n\n'+(to?'A confirmation with the approved quote will be emailed to '+to+'.':'This customer has no email on file, so no confirmation email will be sent.');
+  }
+  async function emailApprovalConfirmation(c,quoteText){
+    const to=(c&&c.email||'').trim(); if(!to)return;
+    try{
+      const first=String(c.name||'').trim().split(/\s+/)[0];
+      const text=(first?'Hi '+first+',':'Hello,')+'\n\nThank you! This confirms your tree service quote is approved. We will be in touch to get your job on the schedule.\n\n----------------------------------------\n'+quoteText+'\n----------------------------------------';
+      const replyTo=(state.settings.replyToEmail||'').trim()||undefined;
+      const res=await fetch('/api/send-quote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to,subject:'Your Tree Service Quote Is Approved',text,replyTo})});
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new Error(data.error||('Send failed ('+res.status+')'));
+    }catch(e){alert('The quote is marked approved, but the confirmation email to '+to+' did not send: '+e.message);}
+  }
   window.markApprovedFromList=function(cid,qid){
     const c=state.customers.find(x=>x.id===cid); if(!c)return;
     const q=(c.quotes||[]).find(x=>x.id===qid); if(!q)return;
-    if(!confirm('Mark this quote approved (customer gave a verbal OK)? It moves to Ready to Schedule. No email is sent.'))return;
+    if(!confirm(approveConfirmText(c)))return;
     stampVerbalApproval(q); q.updatedAt=q.approvedAt; c.updatedAt=q.approvedAt;
     if(currentQuote&&currentQuote.id===qid){currentQuote.status='Approved'; currentQuote.approvedAt=q.approvedAt; currentQuote.approvedVia='verbal'; quoteEditUnlocked=false;}
     saveLocal(); saveNow(); renderAll();
+    emailApprovalConfirmation(c,customerQuoteTextFor(c,q));
   }
   window.markCurrentQuoteApproved=function(){
     if(!currentQuote)return;
     if(!currentQuote.customerId||!state.customers.some(x=>x.id===currentQuote.customerId&&!x.deleted))return alert('This quote is not attached to a customer yet. Start it from a customer first.');
     if(!(currentQuote.trees||[]).length)return alert('Add at least one tree before marking this approved.');
-    if(!confirm('Mark this quote approved (customer gave a verbal OK)? It moves to Ready to Schedule. No email is sent.'))return;
+    const cust=state.customers.find(x=>x.id===currentQuote.customerId&&!x.deleted);
+    if(!confirm(approveConfirmText(cust)))return;
     stampVerbalApproval(currentQuote); quoteEditUnlocked=false;
     persistCurrentQuote(); saveLocal(); saveNow(); renderAll();
+    emailApprovalConfirmation(cust,customerQuoteTextFor(cust,currentQuote));
   }
   window.setQuoteStatus=function(v){
     if(v==='Approved'&&currentQuote.status!=='Approved')stampVerbalApproval(currentQuote);
@@ -874,16 +898,20 @@
   window.jumpToDay=function(key){scheduleAnchor=parseYmd(key); scheduleView='day'; setScheduleView('day');}
   // ---- schedule actions ----
   let scheduleDialogTarget=null;
+  function quoteHours(q){
+    const live=(q.trees||[]).reduce((sum,t)=>{const tc=treeCalc(t); return sum+tc.base+tc.haulHours;},0);
+    return live>0?live:Number(q.jobHours||0);
+  }
   function openSchedulePicker(cid,qid,existing){
     const c=state.customers.find(x=>x.id===cid); if(!c)return;
     const q=(c.quotes||[]).find(x=>x.id===qid); if(!q)return;
     scheduleDialogTarget={cid,qid};
     const dlg=$('scheduleDialog');
     $('schedDlgTitle').innerHTML=(existing?'Edit time — ':'Schedule — ')+esc(c.name||'Customer')+
-      (q.jobHours?` <span class="badge" style="background:#eef4ff;color:#1e40af;float:right">${(Math.round(q.jobHours*10)/10)} hrs</span>`:'');
+      (quoteHours(q)?` <span class="badge" style="background:#eef4ff;color:#1e40af;float:right">${(Math.round(quoteHours(q)*10)/10)} hrs</span>`:'');
     const sheet=$('schedDlgCrewSheet');
     if(sheet){
-      const h=Number(q.jobHours||0);
+      const h=quoteHours(q);
       if(h>0){
         const r=n=>Math.round(h/n*10)/10;
         sheet.innerHTML=`Crew split: <b>1 man</b> ${r(1)}h · <b>2 man</b> ${r(2)}h · <b>3 man</b> ${r(3)}h`;
@@ -1183,17 +1211,21 @@
     const haulMin=t.haul==='Yes'?haulBaseMin*Number(S.haulRatio||0):0;
     const haulLaborPer=haulMin*perMinRateStd;
     const baseHrs=baseMin/60, haulHrs=haulMin/60;
-    const base=baseHrs*qty, haulHours=haulHrs*qty;
+    let base=baseHrs*qty; const haulHours=haulHrs*qty;
     const treeLabor=laborPerMin*qty, haulLabor=haulLaborPer*qty;
     const calcTotal=treeLabor+haulLabor;
     const mp=manualPriceOf(t);
     const total=mp.active?mp.value:calcTotal;
-    return{qty,sp,perTreeBase:baseHrs,perTreeHaulHours:haulHrs,riskyHrs:(riskyMin/60)*qty,riskyUplift:(rsk-std)*(riskyMin/60)*qty,base,haulHours,treeLabor,haulLabor,calcTotal,manualActive:mp.active,manualPrice:mp.value,total,missingDims:!hasDims(t)&&!!(t.services&&Object.values(t.services).some(Boolean))};
+    // a manually priced tree with nothing to calculate hours from (no measurements/services):
+    // estimate the hours as price / standard hourly rate so the schedule and crew split have a number.
+    let hoursFromPrice=false;
+    if(mp.active&&(base+haulHours)<=0&&std>0&&mp.value>0){base=mp.value/std; hoursFromPrice=true;}
+    return{hoursFromPrice,qty,sp,perTreeBase:baseHrs,perTreeHaulHours:haulHrs,riskyHrs:(riskyMin/60)*qty,riskyUplift:(rsk-std)*(riskyMin/60)*qty,base,haulHours,treeLabor,haulLabor,calcTotal,manualActive:mp.active,manualPrice:mp.value,total,missingDims:!hasDims(t)&&!!(t.services&&Object.values(t.services).some(Boolean))};
   }
   function allCalc(){let base=0,haul=0,treeLabor=0,haulLabor=0,effTotal=0,anyManual=false; currentQuote.trees.forEach(t=>{const c=treeCalc(t);base+=c.base;haul+=c.haulHours;treeLabor+=c.treeLabor;haulLabor+=c.haulLabor;effTotal+=c.total;if(c.manualActive)anyManual=true}); const subtotal=effTotal; const total=anyManual?subtotal:Math.max(subtotal,state.settings.minCharge); return{base,haul,treeLabor,haulLabor,subtotal,total,anyManual,treeCount:totalTreeCount()}}
   function selectedServices(){const set=new Set(); currentQuote.trees.forEach(t=>services.forEach(s=>{if(t.services&&t.services[s])set.add(s)})); return [...set];}
   function makeCustomerQuote(){const c=activeCustomer(); const calc=allCalc(); const svc=selectedServices(); let lines=[]; lines.push('TREE SERVICE QUOTE'); lines.push(''); if(c){lines.push('Customer: '+(c.name||'')); lines.push('Property: '+(c.address||'')); if(c.phone)lines.push('Phone: '+c.phone); if(c.email)lines.push('Email: '+c.email); lines.push('');} const qn=(currentQuote.name||'').trim(); if(qn&&qn.toLowerCase()!=='new quote'){lines.push('Quote: '+qn); lines.push('');} lines.push('Services Included:'); if(svc.length)svc.forEach(s=>lines.push('- '+s)); else lines.push('- No services selected'); lines.push(''); const described=currentQuote.trees.filter(t=>String(t.description||'').trim()); if(described.length){lines.push('Scope of Work:'); described.forEach(t=>{const d=String(t.description).trim(); const label=(t.type&&t.type!=='Other')?t.type+': ':''; lines.push('- '+label+d);}); lines.push('');} lines.push('Tree count: '+totalTreeCount()); lines.push('Debris haul away: '+(currentQuote.trees.some(t=>t.haul==='Yes')?'Included where selected':'Not included')); lines.push(''); lines.push('Quote Price: '+money(calc.total)); const notes=String(state.settings.quoteNotes||'').trim(); if(notes){lines.push(''); lines.push('Notes:'); notes.split(/\r?\n/).filter(Boolean).forEach(n=>lines.push('- '+n.replace(/^[-•]\s*/,'')));} return lines.join('\n');}
-  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY',...(currentQuote.status==='Approved'&&currentQuote.approvedVia?['Approval: '+(currentQuote.approvedVia==='verbal'?'APPROVED VERBALLY (marked by hand)':'approved by customer link')+(currentQuote.approvedAt?' on '+new Date(currentQuote.approvedAt).toLocaleDateString():'')]:[]),'Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${trimScopeOf(t)})`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)} | Haul hrs: ${tc.haulHours.toFixed(2)} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
+  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY',...(currentQuote.status==='Approved'&&currentQuote.approvedVia?['Approval: '+(currentQuote.approvedVia==='verbal'?'APPROVED VERBALLY (marked by hand)':'approved by customer link')+(currentQuote.approvedAt?' on '+new Date(currentQuote.approvedAt).toLocaleDateString():'')]:[]),'Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${trimScopeOf(t)})`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)}${tc.hoursFromPrice?' (est. from price)':''} | Haul hrs: ${tc.haulHours.toFixed(2)} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
   function makeToken(){
     // long unguessable token: 48 hex chars. Hex only, so no +/-_ to trip URLs or regex.
     const bytes=new Uint8Array(24); crypto.getRandomValues(bytes);
@@ -1307,7 +1339,7 @@
           <div class="row"><div><input type="number" min="0" step="1" placeholder="Leave blank to use calculated" value="${c.manualActive?c.manualPrice:''}" onchange="updateTreeManualPrice('${t.id}',this.value)"></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="small">Calculated: <b>${money(c.calcTotal)}</b></span>${c.manualActive?`<button class="btn" style="padding:6px 9px;font-size:12px" onclick="clearTreeManualPrice('${t.id}')">Use calculated</button>`:''}</div></div>
           <p class="small">For when you cut a deal. This sets the price for the whole tree card (quantity included). Hours stay the same, so the schedule is unaffected. A manual price on any tree turns off the minimum-charge floor for the quote.</p>
           <div class="divider"></div>
-          <div class="tree-actions"><p class="small" style="flex:1">Internal: qty ${c.qty} • ${esc(t.type||'')} ${c.sp.toFixed(2)}x • tree hrs ${c.base.toFixed(2)} • haul hrs ${c.haulHours.toFixed(2)} ${c.riskyHrs>0?` • ${c.riskyHrs.toFixed(2)}h at risky rate (+${money(c.riskyUplift)})`:' • all standard rate'}</p><button class="btn bad" onclick="removeTree('${t.id}')">Remove Tree</button></div>
+          <div class="tree-actions"><p class="small" style="flex:1">Internal: qty ${c.qty} • ${esc(t.type||'')} ${c.sp.toFixed(2)}x • tree hrs ${c.base.toFixed(2)}${c.hoursFromPrice?' (est. from price)':''} • haul hrs ${c.haulHours.toFixed(2)} ${c.riskyHrs>0?` • ${c.riskyHrs.toFixed(2)}h at risky rate (+${money(c.riskyUplift)})`:' • all standard rate'}</p><button class="btn bad" onclick="removeTree('${t.id}')">Remove Tree</button></div>
         </div>`;
       list.appendChild(div);
     });
