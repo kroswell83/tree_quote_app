@@ -123,7 +123,7 @@
       <div id="quoteCustomerBox"></div>
       <div class="divider"></div>
       <label>Quote name</label><input id="quoteName" oninput="currentQuote.name=this.value; scheduleSave(); renderSummary();" />
-      <label>Status</label><select id="quoteStatus" onchange="currentQuote.status=this.value; if(this.value==='Approved'||this.value==='Sent')quoteEditUnlocked=false; scheduleSave(); renderSummary();"><option>Draft</option><option>Sent</option><option>Approved</option><option>Declined</option><option>Completed</option><option>Lost</option></select>
+      <label>Status</label><select id="quoteStatus" onchange="setQuoteStatus(this.value)"><option>Draft</option><option>Sent</option><option>Approved</option><option>Declined</option><option>Completed</option><option>Lost</option></select>
       <div class="total" id="grandTotal">$0</div>
       <div class="pillrow" style="margin-top:10px"><span class="pill" id="treeCount">0 trees</span><span class="pill" id="hoursTotal">0 hours</span><span class="pill" id="haulHoursTotal">0 haul hrs</span></div>
       <div class="divider"></div>
@@ -134,7 +134,7 @@
       <div class="divider"></div>
       <h3>Customer-facing quote</h3>
       <p class="small">No hourly rates or man-hour breakdowns are shown here.</p>
-      <div id="lockedBanner" class="ok hidden" style="margin-bottom:10px">This quote has been <b id="lockStatusWord">sent</b> to the customer and is locked. Tap <b>Edit</b> to change it — it will return to Draft, the old link will stop working, and you'll re-send for approval.</div><div class="actions"><button class="btn primary hidden" id="editQuoteBtn" onclick="unlockQuoteForEdit()">Edit</button><button class="btn primary" onclick="emailQuote()">Email to Customer</button><button class="btn" onclick="refreshQuoteStatus(this)">Refresh Status</button><button class="btn" onclick="copyCustomerQuote()">Copy Customer Quote</button><button class="btn" onclick="printCustomerQuote()">Print</button></div>
+      <div id="lockedBanner" class="ok hidden" style="margin-bottom:10px">This quote has been <b id="lockStatusWord">sent</b> to the customer and is locked. Tap <b>Edit</b> to change it — it will return to Draft, the old link will stop working, and you'll re-send for approval.</div><div class="actions"><button class="btn primary hidden" id="editQuoteBtn" onclick="unlockQuoteForEdit()">Edit</button><button class="btn primary" onclick="emailQuote()">Email to Customer</button><button class="btn good hidden" id="markApprovedBtn" onclick="markCurrentQuoteApproved()">Mark Approved (verbal OK)</button><button class="btn" onclick="refreshQuoteStatus(this)">Refresh Status</button><button class="btn" onclick="copyCustomerQuote()">Copy Customer Quote</button><button class="btn" onclick="printCustomerQuote()">Print</button></div>
       <textarea id="customerQuoteText" rows="14" style="margin-top:10px" readonly></textarea>
       <div class="divider"></div>
       <h3>Internal summary</h3>
@@ -221,6 +221,10 @@
   let state={settings:structuredClone(defaultSettings),treeTypes:[...defaultTreeTypes],customers:[],companyId:'tree-company'};
   let currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
   let activeCustomerId=null, activeQuoteId=null, quoteEditUnlocked=false;
+  // snapshot of the open quote as of the last moment it matched its saved record.
+  // persistCurrentQuote compares against it so only fields actually edited on this screen get written.
+  let currentBase=null;
+  function syncBase(){currentBase=currentQuote?JSON.parse(JSON.stringify(currentQuote)):null;}
   let auth=null,db=null,user=null,firebaseReady=false,accessGranted=false,saveTimer=null;
   const $=id=>document.getElementById(id); const money=n=>'$'+Math.round(Number(n||0)).toLocaleString();
   const moneyShort=n=>{n=Number(n||0); if(n>=1000){const k=n/1000; return '$'+(k>=10?Math.round(k):k.toFixed(1).replace(/\.0$/,''))+'k';} return '$'+Math.round(n);};
@@ -306,7 +310,7 @@
         }:clone(state);
         tx.set(ref,{state:merged,updatedAt:serverTimestamp(),updatedBy:user.email},{merge:true});
       });
-      if(merged){state.customers=merged.customers; state.treeTypes=merged.treeTypes; saveLocal();}
+      if(merged){state.customers=mergeCustomerLists([merged.customers,state.customers]); state.treeTypes=merged.treeTypes; saveLocal();}
       if(retryTimer){clearTimeout(retryTimer); retryTimer=null;} retryDelay=0;
       $('syncStatus').textContent='Synced to company '+state.companyId+'.';
       $('syncStatus').className='status online';
@@ -324,7 +328,7 @@
   // live updates from anyone else signed into the same company
   let cloudUnsub=null, pendingRender=false;
   function isTyping(){const el=document.activeElement; return !!(el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'||el.tagName==='SELECT'));}
-  function custSig(list){return JSON.stringify((list||[]).map(c=>[c.id,c.updatedAt,(c.quotes||[]).length,!!c.deleted]))}
+  function custSig(list){return JSON.stringify((list||[]).map(c=>[c.id,c.updatedAt,!!c.deleted,(c.quotes||[]).map(q=>[q.id,q.updatedAt,q.status,!!q.deleted])]))}
   function watchCloud(){
     if(cloudUnsub){cloudUnsub(); cloudUnsub=null;}
     if(!(firebaseReady&&user&&accessGranted&&state.companyId))return;
@@ -337,6 +341,7 @@
       if(custSig(mergedCustomers)===before)return;
       state.customers=mergedCustomers;
       state.treeTypes=unionTypes(state.treeTypes,d.state.treeTypes);
+      persistCurrentQuote();   // nothing edited here = no write; the open quote just catches up to the saved record
       saveLocal();
       if(isTyping())pendingRender=true; else renderAll();
     },()=>{});
@@ -359,12 +364,12 @@
           if(snap.exists()){
             const a=snap.data();
             if(a.status==='approved'&&q.status!=='Approved'){
-              q.status='Approved'; q.approvedAt=a.approvedAt||new Date().toISOString();
+              q.status='Approved'; q.approvedAt=a.approvedAt||new Date().toISOString(); q.approvedVia='link';
               // this is an app-applied status change, not a user edit: keep it saved
               delete q.edited; delete q.baseline;
               q.updatedAt=new Date().toISOString(); c.updatedAt=q.updatedAt; changed=true;
               // if this quote is the one open on screen, mirror the status live
-              if(currentQuote&&currentQuote.id===q.id){currentQuote.status='Approved'; quoteEditUnlocked=false; if($('quoteStatus'))$('quoteStatus').value='Approved';}
+              if(currentQuote&&currentQuote.id===q.id){currentQuote.status='Approved'; currentQuote.approvedAt=q.approvedAt; currentQuote.approvedVia='link'; quoteEditUnlocked=false; if($('quoteStatus'))$('quoteStatus').value='Approved';}
             } else if(a.status==='declined'&&q.status!=='Declined'&&q.status!=='Lost'){
               q.status='Declined'; q.declinedAt=a.approvedAt||new Date().toISOString();
               delete q.edited; delete q.baseline;
@@ -420,11 +425,26 @@
     }catch(e){}
     return null;
   }
+  // An approved quote only goes back to un-approved when someone deliberately reopens it with Edit
+  // (which stamps reopenedAt). A stale Draft/Sent copy from another device can never undo an approval.
+  const APPROVED_FAMILY=['Approved','Completed','Paid'];
+  function approvalHolds(a,b){
+    if(!a||!b||a.deleted||b.deleted)return false;
+    if(!APPROVED_FAMILY.includes(a.status)||!a.approvedAt)return false;
+    if(APPROVED_FAMILY.includes(b.status)||b.status==='Lost')return false;
+    return !(b.reopenedAt&&new Date(b.reopenedAt)>=new Date(a.approvedAt));
+  }
+  function pickQuote(p,q){
+    if(approvalHolds(p,q))return p;
+    if(approvalHolds(q,p))return q;
+    return new Date(q.updatedAt||0)>new Date(p.updatedAt||0)?q:p;
+  }
   function mergeQuoteLists(a,b){
     const m=new Map();
     [...(a||[]),...(b||[])].forEach(q=>{if(!q||!q.id)return;
       const p=m.get(q.id);
-      if(!p||new Date(q.updatedAt||0)>new Date(p.updatedAt||0))m.set(q.id,clone(q));});
+      if(!p){m.set(q.id,clone(q)); return;}
+      const w=pickQuote(p,q); if(w!==p)m.set(q.id,clone(w));});
     return [...m.values()];
   }
   function mergeCustomerLists(lists){
@@ -466,7 +486,7 @@
       state.customers=mergeCustomerLists([primary.state.customers,localCustomers]);
       state.treeTypes=unionTypes(localTypes,primary.state.treeTypes);
       state.companyId=canonical;
-      ensureSettings(); migrateAll(); saveLocal(); renderAll();
+      ensureSettings(); migrateAll(); persistCurrentQuote(); saveLocal(); renderAll();
       await saveNow();   // push anything that never made it up last session
       $('syncStatus').textContent='Loaded shared company data: '+canonical;
       $('syncStatus').className='status online'; return;
@@ -480,7 +500,7 @@
       const merged=mergeStates(sources,state);
       merged.settings.mergedV1=true;
       state=merged; state.companyId=canonical;
-      ensureSettings(); migrateAll(); saveLocal(); renderAll();
+      ensureSettings(); migrateAll(); persistCurrentQuote(); saveLocal(); renderAll();
       await saveNow();
       $('syncStatus').textContent='Loaded shared company data: '+canonical;
       $('syncStatus').className='status online';
@@ -574,7 +594,7 @@
   }
   function followUpRow({c,q,since},kind){
     const nameLine=`<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap"><b>${esc(c.name||'Unnamed Customer')}</b></div>`;
-    const detail=`<p style="margin:4px 0 0">${esc(c.address||'No address')}</p><p class="small" style="margin:2px 0 0">${esc(q.name&&q.name.toLowerCase()!=='new quote'?q.name+' \u2022 ':'')}${money(q.total||0)} \u2022 ${(kind==='declined'?'declined ':kind==='approved'?'approved ':'sent ')+timeAgo(since)}</p>`;
+    const detail=`<p style="margin:4px 0 0">${esc(c.address||'No address')}</p><p class="small" style="margin:2px 0 0">${esc(q.name&&q.name.toLowerCase()!=='new quote'?q.name+' \u2022 ':'')}${money(q.total||0)} \u2022 ${(kind==='declined'?'declined ':kind==='approved'?(q.approvedVia==='verbal'?'approved verbally ':'approved '):'sent ')+timeAgo(since)}</p>`;
     let actions;
     if(kind==='approved'){
       actions=`<button class="btn good" onclick="openScheduleDialog('${c.id}','${q.id}')">Schedule</button><button class="btn" onclick="openFollowUpQuote('${c.id}','${q.id}')">Open Quote</button>`;
@@ -599,16 +619,30 @@
       band('Declined \u2014 call to win it back','#b42318',declined,'declined');
   }
   window.toggleLostPicker=function(qid){const el=$('lostPicker-'+qid); if(el)el.classList.toggle('hidden');}
-  window.markApprovedFromList=async function(cid,qid){
+  // Manual approval (customer said yes in person / on the phone). Silent by design:
+  // no email to the customer and no team alert. Tagged so it can be told apart from a link click.
+  function stampVerbalApproval(q){q.status='Approved'; q.approvedAt=new Date().toISOString(); q.approvedVia='verbal';}
+  window.markApprovedFromList=function(cid,qid){
     const c=state.customers.find(x=>x.id===cid); if(!c)return;
     const q=(c.quotes||[]).find(x=>x.id===qid); if(!q)return;
-    if(!confirm('Mark this quote approved? It moves to Ready to Schedule and the team is notified.'))return;
-    q.status='Approved'; q.approvedAt=new Date().toISOString(); q.updatedAt=q.approvedAt; c.updatedAt=q.approvedAt;
-    if(currentQuote&&currentQuote.id===qid){currentQuote.status='Approved'; quoteEditUnlocked=false;}
-    scheduleSave(); saveNow(); renderFollowUp(); renderAll();
-    // mark the customer's existing link approved (so clicking it shows the friendly
-    // "you approved this" message) and notify the team from that same record.
-    approveManuallyAndNotify(c,q);
+    if(!confirm('Mark this quote approved (customer gave a verbal OK)? It moves to Ready to Schedule. No email is sent.'))return;
+    stampVerbalApproval(q); q.updatedAt=q.approvedAt; c.updatedAt=q.approvedAt;
+    if(currentQuote&&currentQuote.id===qid){currentQuote.status='Approved'; currentQuote.approvedAt=q.approvedAt; currentQuote.approvedVia='verbal'; quoteEditUnlocked=false;}
+    saveLocal(); saveNow(); renderAll();
+  }
+  window.markCurrentQuoteApproved=function(){
+    if(!currentQuote)return;
+    if(!currentQuote.customerId||!state.customers.some(x=>x.id===currentQuote.customerId&&!x.deleted))return alert('This quote is not attached to a customer yet. Start it from a customer first.');
+    if(!(currentQuote.trees||[]).length)return alert('Add at least one tree before marking this approved.');
+    if(!confirm('Mark this quote approved (customer gave a verbal OK)? It moves to Ready to Schedule. No email is sent.'))return;
+    stampVerbalApproval(currentQuote); quoteEditUnlocked=false;
+    persistCurrentQuote(); saveLocal(); saveNow(); renderAll();
+  }
+  window.setQuoteStatus=function(v){
+    if(v==='Approved'&&currentQuote.status!=='Approved')stampVerbalApproval(currentQuote);
+    currentQuote.status=v;
+    if(v==='Approved'||v==='Sent')quoteEditUnlocked=false;
+    scheduleSave(); saveNow(); renderSummary();
   }
   async function approveManuallyAndNotify(c,q){
     if(!(firebaseReady&&db))return;
@@ -937,7 +971,7 @@
   function activeCustomer(){const c=state.customers.find(x=>x.id===activeCustomerId); return (c&&!c.deleted)?c:null}
   function liveCustomers(){return state.customers.filter(c=>!c.deleted)}
   function liveQuotes(c){return ((c&&c.quotes)||[]).filter(q=>!q.deleted)}
-  window.newCustomer=function(keepQuote){const c={id:uid(),name:'',address:'',phone:'',email:'',notes:'',quotes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; state.customers.unshift(c); activeCustomerId=c.id; if(!keepQuote){currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; } activeQuoteId=null; scheduleSave(); if(!keepQuote)showCustomerDetail(true); renderAll();}
+  window.newCustomer=function(keepQuote){const c={id:uid(),name:'',address:'',phone:'',email:'',notes:'',quotes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; state.customers.unshift(c); activeCustomerId=c.id; if(!keepQuote){currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; } activeQuoteId=null; syncBase(); scheduleSave(); if(!keepQuote)showCustomerDetail(true); renderAll();}
   window.updateActiveCustomer=function(field,value){const c=activeCustomer(); if(!c)return; c[field]=value; c.updatedAt=new Date().toISOString(); scheduleSave(); renderCustomers(); renderCustomerDetails(); renderSummary();}
   function showCustomerDetail(on){$('customerListView').classList.toggle('hidden',!!on); $('customerDetailView').classList.toggle('hidden',!on);}
   window.backToCustomers=function(){showCustomerDetail(false); renderCustomers();}
@@ -950,18 +984,43 @@
     saveLocal(); await saveNow(); renderAll();
     alert('Customer saved.');
   }
-  window.newQuote=function(){currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; activeQuoteId=null; renderAll(); showTab('quote'); scheduleSave();}
+  window.newQuote=function(){currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; activeQuoteId=null; syncBase(); renderAll(); showTab('quote'); scheduleSave();}
   // an in-progress quote is written into its customer's own list, flagged as a draft,
   // so every customer keeps their own and starting another never overwrites one
   // every change to the open quote saves straight into its customer record. no drafts, no revert.
+  const PERSIST_SKIP=['updatedAt','total','jobHours','customerId','draft','edited','baseline'];
+  const sameVal=(a,b)=>JSON.stringify(a===undefined?null:a)===JSON.stringify(b===undefined?null:b);
   function persistCurrentQuote(){
-    if(!currentQuote||!currentQuote.customerId)return;
+    if(!currentQuote)return;
+    // an open quote that lost its customer link still belongs to whoever holds its record
+    if(!currentQuote.customerId){const owner=state.customers.find(x=>!x.deleted&&(x.quotes||[]).some(q=>q.id===currentQuote.id)); if(owner)currentQuote.customerId=owner.id;}
+    if(!currentQuote.customerId)return;
     const c=state.customers.find(x=>x.id===currentQuote.customerId&&!x.deleted);
     if(!c)return;
     c.quotes=c.quotes||[];
     // a brand-new quote with nothing in it isn't worth saving yet
     const i=c.quotes.findIndex(q=>q.id===currentQuote.id);
     if(!(currentQuote.trees||[]).length && i<0)return;
+    // The open quote is a separate copy of the saved record. The saved record can move on underneath it
+    // (customer approves, another device edits, a job gets scheduled). So: only fields actually edited on
+    // this screen are written. Everything else comes from the saved record. If nothing was edited here,
+    // nothing is written at all and the open copy catches up to the saved record instead.
+    if(i>=0&&currentBase&&currentBase.id===currentQuote.id){
+      const existing=c.quotes[i];
+      const keys=new Set([...Object.keys(currentQuote),...Object.keys(currentBase)]);
+      const changed=new Set([...keys].filter(k=>!PERSIST_SKIP.includes(k)&&!sameVal(currentQuote[k],currentBase[k])));
+      const cid=currentQuote.customerId;
+      if(changed.size===0){
+        if(!existing.deleted){currentQuote=clone(existing); currentQuote.customerId=cid; syncBase();}
+        activeQuoteId=currentQuote.id; return;
+      }
+      const mergedRec=clone(currentQuote);
+      new Set([...Object.keys(existing),...Object.keys(mergedRec)]).forEach(k=>{
+        if(PERSIST_SKIP.includes(k)||changed.has(k))return;
+        if(k in existing)mergedRec[k]=clone(existing[k]); else delete mergedRec[k];
+      });
+      currentQuote=mergedRec; currentQuote.customerId=cid;
+    }
     const rec=clone(currentQuote);
     delete rec.draft; delete rec.edited; delete rec.baseline;
     // NEVER let the on-screen quote (which may not carry schedule fields) wipe an existing
@@ -975,10 +1034,11 @@
     const _calc=allCalc(); rec.total=_calc.total; rec.jobHours=_calc.base+_calc.haul; rec.updatedAt=new Date().toISOString();
     if(i>=0)c.quotes[i]=rec; else c.quotes.unshift(rec);
     c.updatedAt=rec.updatedAt; activeQuoteId=currentQuote.id;
+    currentQuote.updatedAt=rec.updatedAt; syncBase();
   }
     window.resumeQuote=function(customerId,quoteId){
     const c=state.customers.find(x=>x.id===customerId); if(!c)return;
-    if(currentQuote&&currentQuote.id===quoteId){activeCustomerId=customerId; saveLocal(); renderAll(); showTab('quote'); return;}
+    if(currentQuote&&currentQuote.id===quoteId){activeCustomerId=customerId; currentQuote.customerId=customerId; if(!currentBase||currentBase.id!==quoteId)syncBase(); persistCurrentQuote(); saveLocal(); renderAll(); showTab('quote'); return;}
     const q=(c.quotes||[]).find(x=>x.id===quoteId); if(!q)return;
     persistCurrentQuote();                 // save whatever was open before switching
     activeCustomerId=customerId;
@@ -986,14 +1046,14 @@
     delete currentQuote.draft; delete currentQuote.edited; delete currentQuote.baseline;
     activeQuoteId=q.id;
     quoteEditUnlocked=false;   // any approved quote opens locked until Edit is tapped
-    saveLocal(); renderAll(); showTab('quote');
+    syncBase(); saveLocal(); renderAll(); showTab('quote');
   }
   window.newQuoteForCustomer=function(){
     const c=activeCustomer();
     if(!c){alert('Select or create a customer first.'); return;}
     persistCurrentQuote();
     currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],customerId:c.id,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
-    activeQuoteId=null; quoteEditUnlocked=false; persistCurrentQuote(); saveLocal(); renderAll(); showTab('quote');
+    activeQuoteId=null; quoteEditUnlocked=false; syncBase(); persistCurrentQuote(); saveLocal(); renderAll(); showTab('quote');
   }
   async function voidApproval(token){
     if(!(firebaseReady&&db&&token))return;
@@ -1011,11 +1071,12 @@
     quoteEditUnlocked=true;
     const oldToken=currentQuote.approvalToken;
     currentQuote.status='Draft';
+    currentQuote.reopenedAt=new Date().toISOString();   // deliberate reopen: the only thing allowed to undo an approval
     currentQuote.approvalToken='';          // old approval link no longer applies
     if(wasSent&&oldToken)voidApproval(oldToken);   // kill the link sitting in the customer's inbox
     persistCurrentQuote(); saveLocal(); scheduleSave(); renderAll();
   }
-    window.duplicateQuote=function(qid){const c=activeCustomer(); if(!c)return; const q=c.quotes.find(x=>x.id===qid); if(!q)return; currentQuote=clone(q); currentQuote.id=uid(); currentQuote.customerId=c.id; currentQuote.name=(currentQuote.name||'Quote')+' Copy'; currentQuote.status='Draft'; currentQuote.createdAt=new Date().toISOString(); activeQuoteId=null; renderAll(); showTab('quote');}
+    window.duplicateQuote=function(qid){const c=activeCustomer(); if(!c)return; const q=c.quotes.find(x=>x.id===qid); if(!q)return; currentQuote=clone(q); currentQuote.id=uid(); currentQuote.customerId=c.id; currentQuote.name=(currentQuote.name||'Quote')+' Copy'; currentQuote.status='Draft'; ['approvalToken','approvedAt','approvedVia','declinedAt','reopenedAt','scheduledDate','startTime','scheduledEndDate','endTime','crew','lostReason','lostNote','lostAt'].forEach(k=>delete currentQuote[k]); currentQuote.createdAt=new Date().toISOString(); activeQuoteId=null; syncBase(); renderAll(); showTab('quote');}
   window.deleteQuote=function(qid){const c=activeCustomer(); if(!c)return; if(confirm('Delete this saved quote?')){const q=c.quotes.find(x=>x.id===qid); if(q){q.deleted=true; q.updatedAt=new Date().toISOString();} c.updatedAt=new Date().toISOString(); if(activeQuoteId===qid){activeQuoteId=null; newQuote();} scheduleSave(); renderAll();}}
   function renderQuoteCustomer(){
     const box=$('quoteCustomerBox'); if(!box)return;
@@ -1031,7 +1092,7 @@
     $('customerQuotes').innerHTML=qs.map(q=>{
       const open=currentQuote&&currentQuote.id===q.id;
       const acts=`<button class="btn${open?' primary':''}" onclick="resumeQuote('${c.id}','${q.id}')">${open?'Open':'View/Edit'}</button><button class="btn" onclick="duplicateQuote('${q.id}')">Duplicate</button><button class="btn bad" onclick="deleteQuote('${q.id}')">Delete</button>`;
-      return `<div class="listitem ${open?'active':''}"><b>${esc(q.name||'Quote')}</b><p>${esc(q.status||'Draft')} \u2022 ${money(q.total||0)} \u2022 ${cnt(q.trees)} tree(s)</p><div class="actions">${acts}</div></div>`;
+      return `<div class="listitem ${open?'active':''}"><b>${esc(q.name||'Quote')}</b><p>${esc(q.status||'Draft')}${q.status==='Approved'&&q.approvedVia==='verbal'?' (verbal)':''} \u2022 ${money(q.total||0)} \u2022 ${cnt(q.trees)} tree(s)</p><div class="actions">${acts}</div></div>`;
     }).join('')||'<p>No saved quotes for this customer yet.</p>';}
 
   window.addTree=function(){currentQuote.trees.push({id:uid(),type:state.treeTypes[0],qty:1,height:'',dbh:'',canopy:'',haul:'Yes',hazardCount:1,removalRisky:'No',description:'',services:{}}); scheduleSave(); renderAll();}
@@ -1132,7 +1193,7 @@
   function allCalc(){let base=0,haul=0,treeLabor=0,haulLabor=0,effTotal=0,anyManual=false; currentQuote.trees.forEach(t=>{const c=treeCalc(t);base+=c.base;haul+=c.haulHours;treeLabor+=c.treeLabor;haulLabor+=c.haulLabor;effTotal+=c.total;if(c.manualActive)anyManual=true}); const subtotal=effTotal; const total=anyManual?subtotal:Math.max(subtotal,state.settings.minCharge); return{base,haul,treeLabor,haulLabor,subtotal,total,anyManual,treeCount:totalTreeCount()}}
   function selectedServices(){const set=new Set(); currentQuote.trees.forEach(t=>services.forEach(s=>{if(t.services&&t.services[s])set.add(s)})); return [...set];}
   function makeCustomerQuote(){const c=activeCustomer(); const calc=allCalc(); const svc=selectedServices(); let lines=[]; lines.push('TREE SERVICE QUOTE'); lines.push(''); if(c){lines.push('Customer: '+(c.name||'')); lines.push('Property: '+(c.address||'')); if(c.phone)lines.push('Phone: '+c.phone); if(c.email)lines.push('Email: '+c.email); lines.push('');} const qn=(currentQuote.name||'').trim(); if(qn&&qn.toLowerCase()!=='new quote'){lines.push('Quote: '+qn); lines.push('');} lines.push('Services Included:'); if(svc.length)svc.forEach(s=>lines.push('- '+s)); else lines.push('- No services selected'); lines.push(''); const described=currentQuote.trees.filter(t=>String(t.description||'').trim()); if(described.length){lines.push('Scope of Work:'); described.forEach(t=>{const d=String(t.description).trim(); const label=(t.type&&t.type!=='Other')?t.type+': ':''; lines.push('- '+label+d);}); lines.push('');} lines.push('Tree count: '+totalTreeCount()); lines.push('Debris haul away: '+(currentQuote.trees.some(t=>t.haul==='Yes')?'Included where selected':'Not included')); lines.push(''); lines.push('Quote Price: '+money(calc.total)); const notes=String(state.settings.quoteNotes||'').trim(); if(notes){lines.push(''); lines.push('Notes:'); notes.split(/\r?\n/).filter(Boolean).forEach(n=>lines.push('- '+n.replace(/^[-•]\s*/,'')));} return lines.join('\n');}
-  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY','Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${trimScopeOf(t)})`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)} | Haul hrs: ${tc.haulHours.toFixed(2)} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
+  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY',...(currentQuote.status==='Approved'&&currentQuote.approvedVia?['Approval: '+(currentQuote.approvedVia==='verbal'?'APPROVED VERBALLY (marked by hand)':'approved by customer link')+(currentQuote.approvedAt?' on '+new Date(currentQuote.approvedAt).toLocaleDateString():'')]:[]),'Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${trimScopeOf(t)})`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)} | Haul hrs: ${tc.haulHours.toFixed(2)} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
   function makeToken(){
     // long unguessable token: 48 hex chars. Hex only, so no +/-_ to trip URLs or regex.
     const bytes=new Uint8Array(24); crypto.getRandomValues(bytes);
@@ -1190,7 +1251,7 @@
       currentQuote.status='Sent';
       quoteEditUnlocked=false;               // it's back in the customer's hands — lock it
       if($('quoteStatus'))$('quoteStatus').value='Sent';
-      persistCurrentQuote();
+      persistCurrentQuote(); saveLocal(); saveNow();
       renderAll();                           // apply the lock (banner, read-only, Edit button)
       setBtn('Sent \u2713',true);
       setTimeout(()=>setBtn('Email to Customer',false),2500);
@@ -1303,18 +1364,20 @@
     const eb=$('editQuoteBtn'), lb=$('lockedBanner');
     if(eb)eb.classList.toggle('hidden',!locked);
     if(lb)lb.classList.toggle('hidden',!locked);
-    const wordEl=$('lockStatusWord'); if(wordEl&&currentQuote)wordEl.textContent=(currentQuote.status==='Approved'?'approved':'sent');
+    const wordEl=$('lockStatusWord'); if(wordEl&&currentQuote)wordEl.textContent=(currentQuote.status==='Approved'?(currentQuote.approvedVia==='verbal'?'approved verbally':'approved'):'sent');
+    const mab=$('markApprovedBtn'); if(mab&&currentQuote)mab.classList.toggle('hidden',!['Draft','Sent','Declined'].includes(currentQuote.status||'Draft'));
     const quote=$('quote'); if(!quote)return;
     quote.querySelectorAll('input,select,textarea').forEach(el=>{ el.disabled=locked; });
     ['treeList','quoteBottomActions'].forEach(id=>{const box=$(id); if(box)box.querySelectorAll('button,input,select,textarea').forEach(el=>el.disabled=locked);});
     if(eb)eb.disabled=false;
+    const mab2=$('markApprovedBtn'); if(mab2)mab2.disabled=false;
   }
   function renderSummary(){const c=allCalc();
     applyQuoteLock(); $('quoteName').value=currentQuote.name||''; $('quoteStatus').value=currentQuote.status||'Draft'; $('grandTotal').textContent=money(c.total); $('treeCount').textContent=c.treeCount+' trees'; $('hoursTotal').textContent=c.base.toFixed(2)+' tree hrs'; $('haulHoursTotal').textContent=c.haul.toFixed(2)+' haul hrs'; $('treeLabor').textContent=money(c.treeLabor); $('haulLabor').textContent=money(c.haulLabor); $('minChargeText').textContent=money(state.settings.minCharge)+(c.anyManual?' — off (manual pricing)':''); $('customerQuoteText').value=makeCustomerQuote(); $('internalSummaryText').value=makeInternalSummary();}
   function renderAll(){renderCustomers(); renderCustomerDetails(); renderQuoteCustomer(); renderTrees(); renderSettings(); renderTreeTypes(); renderSummary(); renderTeamAccess(); if(!$('followup').classList.contains('hidden'))renderFollowUp(); if($('schedule')&&!$('schedule').classList.contains('hidden'))renderSchedule();}
   function esc(s){return String(s??'').replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))}
   function attr(s){return String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')}
-  loadLocal(); ensureSettings(); migrateAll(); if(state.customers.length===0){state.customers.push({id:'samplecustomer',name:'Sample Customer',address:'123 Live Oak Dr, Georgetown, TX',phone:'',email:'',notes:'',quotes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}); activeCustomerId='samplecustomer'} if(currentQuote.trees.length===0){currentQuote.customerId=activeCustomerId; currentQuote.trees.push({id:'sampletree',type:'Live Oak',qty:1,height:35,dbh:18,canopy:35,haul:'Yes',hazardCount:1,removalRisky:'No',trimScope:'Standard',services:{[TRIM]:true}});} setupFirebase(); renderAll();
+  loadLocal(); ensureSettings(); migrateAll(); if(state.customers.length===0){state.customers.push({id:'samplecustomer',name:'Sample Customer',address:'123 Live Oak Dr, Georgetown, TX',phone:'',email:'',notes:'',quotes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}); activeCustomerId='samplecustomer'} if(currentQuote.trees.length===0){currentQuote.customerId=activeCustomerId; currentQuote.trees.push({id:'sampletree',type:'Live Oak',qty:1,height:35,dbh:18,canopy:35,haul:'Yes',hazardCount:1,removalRisky:'No',trimScope:'Standard',services:{[TRIM]:true}});} syncBase(); setupFirebase(); renderAll();
 </script>
   <div id="scheduleDialog" class="hidden" style="position:fixed;inset:0;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:14px;z-index:50">
     <div class="card" style="max-width:420px;width:100%;box-sizing:border-box;overflow:hidden">
