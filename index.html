@@ -145,6 +145,7 @@
   <section id="settings" class="hidden grid two">
     <div class="card"><h2>Rates</h2><label>Standard hourly rate</label><input type="number" id="standardRate" oninput="updateSetting('standardRate', this.value)" /><label>Risky hourly rate</label><input type="number" id="riskyRate" oninput="updateSetting('riskyRate', this.value)" /><label>Haul away labor ratio</label><input type="number" step="0.1" id="haulRatio" oninput="updateSetting('haulRatio', this.value)" /><p class="small">Base ratio for all services. Each service can multiply this on the Service Hours card below.</p><label>Minimum job charge</label><input type="number" id="minCharge" oninput="updateSetting('minCharge', this.value)" /><div class="divider"></div><label class="check"><input type="checkbox" id="deadwoodRisky" onchange="updateBoolSetting('deadwoodRisky', this.checked)"><span>Bill deadwood hours at the risky rate</span></label><label class="check" style="margin-top:6px"><input type="checkbox" id="hazardRisky" onchange="updateBoolSetting('hazardRisky', this.checked)"><span>Bill hazard limb hours at the risky rate</span></label><label class="check" style="margin-top:6px"><input type="checkbox" id="stormRisky" onchange="updateBoolSetting('stormRisky', this.checked)"><span>Bill storm cleanup hours at the risky rate</span></label><p class="small">Each applies the risky rate to only that service's minutes. Everything else on the tree stays standard. Removals are set per tree instead, since it depends on the landing.</p></div>
     <div class="card"><h2>Working Hours</h2><p class="small">The daily start and end used to spread multi-day jobs across the calendar. A full day counts as end minus start.</p><div class="row"><div><label>Day starts at</label><select id="workStartHour" onchange="updateSetting('workStartHour', this.value)"></select></div><div><label>Day ends at</label><select id="workEndHour" onchange="updateSetting('workEndHour', this.value)"></select></div></div><p class="small" id="workHoursNote" style="margin-top:8px"></p></div>
+    <div class="card"><h2>Crew</h2><p class="small">Who gets the job email when you put a job on the schedule. That email carries the link the crew taps when the job is finished.</p><label>Crew lead email</label><input type="email" id="crewLeadEmail" placeholder="lead@example.com" onchange="updateTextSetting('crewLeadEmail', this.value.trim())" /></div>
     <div class="card"><h2>Customer Quote Notes</h2><p class="small">These notes appear on the customer-facing quote. Leave blank to hide the Notes section.</p><label>Quote notes</label><textarea id="quoteNotes" rows="5" oninput="updateTextSetting('quoteNotes', this.value)"></textarea></div>
     
     <div class="card" style="grid-column:1/-1"><h2>Service Hours Per Tree</h2><p class="small">Internal only. These do not appear on the customer quote. <b>Haul ×</b> multiplies the base haul ratio for that service, so removals can haul more per hour worked than trimming.</p><div id="serviceSettings" class="grid"></div></div>
@@ -225,6 +226,9 @@
   // persistCurrentQuote compares against it so only fields actually edited on this screen get written.
   let currentBase=null;
   function syncBase(){currentBase=currentQuote?JSON.parse(JSON.stringify(currentQuote)):null;}
+  // A saved quote was just changed directly (approval, schedule, complete, lost...). If that same quote is
+  // open on screen, make the open copy match it, so the change is not mistaken for an on-screen edit later.
+  function adoptSaved(c,q){if(currentQuote&&q&&currentQuote.id===q.id){currentQuote=JSON.parse(JSON.stringify(q)); currentQuote.customerId=c.id; syncBase();}}
   let auth=null,db=null,user=null,firebaseReady=false,accessGranted=false,saveTimer=null;
   const $=id=>document.getElementById(id); const money=n=>'$'+Math.round(Number(n||0)).toLocaleString();
   const moneyShort=n=>{n=Number(n||0); if(n>=1000){const k=n/1000; return '$'+(k>=10?Math.round(k):k.toFixed(1).replace(/\.0$/,''))+'k';} return '$'+Math.round(n);};
@@ -370,11 +374,13 @@
               q.updatedAt=new Date().toISOString(); c.updatedAt=q.updatedAt; changed=true;
               // if this quote is the one open on screen, mirror the status live
               if(currentQuote&&currentQuote.id===q.id){currentQuote.status='Approved'; currentQuote.approvedAt=q.approvedAt; currentQuote.approvedVia='link'; quoteEditUnlocked=false; if($('quoteStatus'))$('quoteStatus').value='Approved';}
+              adoptSaved(c,q);
             } else if(a.status==='declined'&&q.status!=='Declined'&&q.status!=='Lost'){
               q.status='Declined'; q.declinedAt=a.approvedAt||new Date().toISOString();
               delete q.edited; delete q.baseline;
               q.updatedAt=new Date().toISOString(); c.updatedAt=q.updatedAt; changed=true;
               if(currentQuote&&currentQuote.id===q.id){currentQuote.status='Declined'; if($('quoteStatus'))$('quoteStatus').value='Declined';}
+              adoptSaved(c,q);
             }
           }
         }catch(e){}
@@ -386,7 +392,7 @@
   window.refreshQuoteStatus=async function(btn){
     const orig=btn?btn.textContent:''; if(btn){btn.textContent='Checking...'; btn.disabled=true;}
     const before=currentQuote.status;
-    await checkApprovals();
+    await checkApprovals(); await checkJobs();
     if(btn){btn.textContent=orig; btn.disabled=false;}
     // reflect any change on the open quote
     const c=activeCustomer(); const rec=c&&(c.quotes||[]).find(q=>q.id===currentQuote.id);
@@ -396,8 +402,9 @@
   }
   function startApprovalPolling(){
     if(approvalTimer)clearInterval(approvalTimer);
-    checkApprovals();
-    approvalTimer=setInterval(checkApprovals,60000); // every minute
+    const tick=()=>{checkApprovals(); checkJobs();};
+    tick();
+    approvalTimer=setInterval(tick,60000); // every minute
   }
   // "Tree Company", "Tree-Company", "tree company" all resolve to the same id
   function normalizeCompanyId(v){return String(v||'').trim().toLowerCase().replace(/[\s_]+/g,'-').replace(/[^a-z0-9-]/g,'').replace(/-+/g,'-').replace(/^-|-$/g,'')}
@@ -597,7 +604,7 @@
     const detail=`<p style="margin:4px 0 0">${esc(c.address||'No address')}</p><p class="small" style="margin:2px 0 0">${esc(q.name&&q.name.toLowerCase()!=='new quote'?q.name+' \u2022 ':'')}${money(q.total||0)} \u2022 ${(kind==='declined'?'declined ':kind==='approved'?(q.approvedVia==='verbal'?'approved verbally ':'approved '):'sent ')+timeAgo(since)}</p>`;
     let actions;
     if(kind==='approved'){
-      actions=`<button class="btn good" onclick="openScheduleDialog('${c.id}','${q.id}')">Schedule</button><button class="btn" onclick="openFollowUpQuote('${c.id}','${q.id}')">Open Quote</button>`;
+      actions=`<button class="btn good" onclick="openScheduleDialog('${c.id}','${q.id}')">Schedule</button><button class="btn" onclick="markJobComplete('${c.id}','${q.id}')">Mark Complete</button><button class="btn" onclick="openFollowUpQuote('${c.id}','${q.id}')">Open Quote</button>`;
     } else {
       actions=`<button class="btn good" onclick="markApprovedFromList('${c.id}','${q.id}')">Mark Approved</button><button class="btn bad" onclick="toggleLostPicker('${q.id}')">Mark Lost</button><button class="btn" onclick="openFollowUpQuote('${c.id}','${q.id}')">Open Quote</button>`;
     }
@@ -649,6 +656,7 @@
     if(!confirm(approveConfirmText(c)))return;
     stampVerbalApproval(q); q.updatedAt=q.approvedAt; c.updatedAt=q.approvedAt;
     if(currentQuote&&currentQuote.id===qid){currentQuote.status='Approved'; currentQuote.approvedAt=q.approvedAt; currentQuote.approvedVia='verbal'; quoteEditUnlocked=false;}
+    adoptSaved(c,q);
     saveLocal(); saveNow(); renderAll();
     emailApprovalConfirmation(c,customerQuoteTextFor(c,q));
   }
@@ -701,6 +709,7 @@
     q.status='Lost'; q.lostReason=reason; q.lostNote=note; q.lostAt=new Date().toISOString();
     q.updatedAt=q.lostAt; c.updatedAt=q.lostAt;
     if(currentQuote&&currentQuote.id===qid){currentQuote.status='Lost';}
+    adoptSaved(c,q);
     if(q.approvalToken)voidApproval(q.approvalToken);
     scheduleSave(); saveNow(); renderFollowUp(); renderAll();
   }
@@ -752,7 +761,7 @@
   function scheduledJobs(){
     const out=[];
     liveCustomers().forEach(c=>liveQuotes(c).forEach(q=>{
-      if(q.status==='Approved'&&q.scheduledDate){out.push({c,q});}
+      if((q.status==='Approved'||q.status==='Completed')&&q.scheduledDate){out.push({c,q});}
     }));
     return out;
   }
@@ -780,13 +789,16 @@
     const share=dayKey?jobDayShare(q,dayKey):(Number(q.total)||0);
     const dollarLabel=multi?`${money(share)} <span class="small">of ${money(q.total||0)}</span>`:money(q.total||0);
     const spanNote=multi?`<span class="badge" style="background:#eef4ff;color:#1e40af">multi-day</span>`:'';
-    return `<div class="listitem" style="margin:6px 0 0;background:#fff" draggable="true" ondragstart="scheduleDragStart(event,'${c.id}','${q.id}')">
+    const done=q.status==='Completed';
+    const doneNote=done?`<span class="badge" style="background:#ecfdf3;color:#067647">Completed</span>`:'';
+    const cardActions=done?'':`<div class="actions" style="margin-top:6px"><button class="btn" onclick="openRescheduleDialog('${c.id}','${q.id}')">Edit time</button><button class="btn good" onclick="markJobComplete('${c.id}','${q.id}')">Mark Complete</button><button class="btn bad" onclick="unschedule('${c.id}','${q.id}')">Remove</button></div>`;
+    return `<div class="listitem" style="margin:6px 0 0;background:${done?'#f6fef9':'#fff'}" ${done?'':`draggable="true" ondragstart="scheduleDragStart(event,'${c.id}','${q.id}')"`}>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <span><b>${esc(c.name||'Customer')}</b> — ${dollarLabel}</span>
-        <span class="small">${time} ${spanNote}</span>
+        <span class="small">${time} ${spanNote} ${doneNote}</span>
       </div>
       <p class="small" style="margin:2px 0 0">${esc(c.address||'')}</p>
-      <div class="actions" style="margin-top:6px"><button class="btn" onclick="openRescheduleDialog('${c.id}','${q.id}')">Edit time</button><button class="btn bad" onclick="unschedule('${c.id}','${q.id}')">Remove</button></div>
+      ${cardActions}
     </div>`;
   }
   // ---- multi-day span math ----
@@ -922,6 +934,8 @@
     $('schedDlgEndDate').value=q.scheduledEndDate||q.scheduledDate||ymd(new Date());
     $('schedDlgEnd').value=q.endTime||'12:00';
     updateSpanNote();
+    const ecb=$('schedDlgEmailCrew'), ect=$('schedDlgEmailCrewText'), cle=crewEmail();
+    if(ecb&&ect){ecb.checked=!!cle; ecb.disabled=!cle; ect.textContent=cle?((q.crewNotifiedAt?'Email the updated time to the crew lead (':'Email this job to the crew lead (')+cle+')'):'No crew lead email set. Add one in Settings to send job emails.';}
     dlg.classList.remove('hidden');
   }
   function updateSpanNote(){
@@ -936,6 +950,90 @@
   window.openScheduleDialog=function(cid,qid){openSchedulePicker(cid,qid,false);}
   window.openRescheduleDialog=function(cid,qid){openSchedulePicker(cid,qid,true);}
   window.closeScheduleDialog=function(){$('scheduleDialog').classList.add('hidden'); scheduleDialogTarget=null;}
+  // ---- crew lead email + job-complete link ----
+  function crewEmail(){const e=String((state.settings&&state.settings.crewLeadEmail)||'').trim(); return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)?e:'';}
+  function jobWhenText(q){
+    if(!q.scheduledDate)return '';
+    const s=prettyDate(parseYmd(q.scheduledDate)), endKey=q.scheduledEndDate||q.scheduledDate;
+    if(endKey===q.scheduledDate)return s+((q.startTime||q.endTime)?', '+fmtTime(q.startTime)+(q.endTime?' to '+fmtTime(q.endTime):''):'');
+    return s+(q.startTime?' '+fmtTime(q.startTime):'')+' through '+prettyDate(parseYmd(endKey))+(q.endTime?' '+fmtTime(q.endTime):'');
+  }
+  function jobScopeText(q){
+    return (q.trees||[]).map(t=>{
+      const sv=services.filter(x=>t.services&&t.services[x]).map(x=>x===TRIM?`${x} (${trimScopeOf(t)})`:x===HAZARD&&hazardCount(t)>1?`${x} x${hazardCount(t)}`:x);
+      const d=String(t.description||'').trim();
+      const head=(treeQty(t)>1?treeQty(t)+' x ':'')+(t.type&&t.type!=='Other'?t.type:'Tree');
+      return '- '+head+(sv.length?': '+sv.join(', '):'')+(t.haul==='Yes'?' (haul away)':'')+(d?'\n  '+d:'');
+    }).join('\n');
+  }
+  function jobHoursText(q){const h=quoteHours(q); if(!(h>0))return ''; const r=k=>Math.round(h/k*10)/10; return `${r(1)} man-hours (2 men ${r(2)}h, 3 men ${r(3)}h)`;}
+  async function writeJobRecord(c,q,status){
+    if(!(firebaseReady&&db))throw new Error('not connected to the cloud');
+    await setDoc(doc(db,'jobs',q.jobToken),{
+      token:q.jobToken, companyId:state.companyId, quoteId:q.id, customerId:c.id,
+      customerName:c.name||'', customerPhone:c.phone||'', customerEmail:c.email||'', property:c.address||'',
+      whenText:jobWhenText(q), hoursText:jobHoursText(q), scopeText:jobScopeText(q), total:Number(q.total||0),
+      notifyEmails:(state.settings.notifyEmails&&state.settings.notifyEmails.length?state.settings.notifyEmails:[OWNER_EMAIL]),
+      status, updatedAt:new Date().toISOString()
+    },{merge:true});
+  }
+  // kind: 'new' | 'updated' | 'cancelled'. The schedule change is already saved before this runs.
+  async function notifyCrew(c,q,kind){
+    const to=crewEmail(); if(!to||!q.jobToken)return;
+    try{
+      await writeJobRecord(c,q,kind==='cancelled'?'cancelled':'scheduled');
+      const name=c.name||'Customer';
+      const details='Customer: '+name+'\n'+(c.phone?'Phone: '+c.phone+'\n':'')+(c.address?'Address: '+c.address+'\n':'');
+      let subject,text;
+      if(kind==='cancelled'){
+        subject='Job CANCELLED: '+name;
+        text='This job has been taken off the schedule. Do not head to it unless you hear from the office.\n\n'+details+'Was scheduled: '+jobWhenText(q);
+      } else {
+        const hrs=jobHoursText(q), scope=jobScopeText(q);
+        subject=(kind==='updated'?'Job UPDATED: ':'Job scheduled: ')+name+' - '+prettyDate(parseYmd(q.scheduledDate));
+        text=(kind==='updated'?'The time for this job changed. Use the details below and ignore the earlier email.\n\n':'A job has been put on the schedule.\n\n')
+          +details+'When: '+jobWhenText(q)+'\n'+(hrs?'Estimated time: '+hrs+'\n':'')
+          +(scope?'\nScope of work:\n'+scope+'\n':'')
+          +'\n----------------------------------------\nWhen the WHOLE job is finished, open this link and tap Mark Job Complete:\nhttps://quote.treehombres.com/job.html?t='+q.jobToken+'\n----------------------------------------';
+      }
+      const replyTo=(state.settings.replyToEmail||'').trim()||undefined;
+      const res=await fetch('/api/send-quote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to,subject,text,replyTo})});
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new Error(data.error||('send failed ('+res.status+')'));
+    }catch(e){alert('The schedule change is saved, but the crew lead email did not send: '+(e&&e.message||e));}
+  }
+  window.markJobComplete=function(cid,qid){
+    const c=state.customers.find(x=>x.id===cid); if(!c)return;
+    const q=(c.quotes||[]).find(x=>x.id===qid); if(!q)return;
+    if(!confirm('Mark this job complete for '+(c.name||'this customer')+'? Nothing is emailed. Remember to send the invoice.'))return;
+    q.status='Completed'; q.completedAt=new Date().toISOString(); q.completedVia='app'; q.updatedAt=q.completedAt; c.updatedAt=q.completedAt;
+    if(currentQuote&&currentQuote.id===qid){currentQuote.status='Completed'; currentQuote.completedAt=q.completedAt; currentQuote.completedVia='app';}
+    adoptSaved(c,q);
+    saveLocal(); saveNow(); renderAll(); renderFollowUp(); renderSchedule();
+    // close the crew's link too, so tapping it later just says the job is done
+    if(q.jobToken&&firebaseReady&&db)setDoc(doc(db,'jobs',q.jobToken),{status:'completed',completedAt:q.completedAt},{merge:true}).catch(()=>{});
+  }
+  // the crew tapped Mark Job Complete on their link: reflect it on the quote
+  async function checkJobs(){
+    if(!(firebaseReady&&db&&user&&accessGranted))return;
+    let changed=false;
+    for(const c of state.customers){
+      if(c.deleted)continue;
+      for(const q of (c.quotes||[])){
+        if(q.deleted||!q.jobToken||q.status!=='Approved'||!q.scheduledDate)continue;
+        try{
+          const snap=await getDoc(doc(db,'jobs',q.jobToken));
+          if(snap.exists()&&snap.data().status==='completed'){
+            q.status='Completed'; q.completedAt=snap.data().completedAt||new Date().toISOString(); q.completedVia='crew';
+            q.updatedAt=new Date().toISOString(); c.updatedAt=q.updatedAt; changed=true;
+            if(currentQuote&&currentQuote.id===q.id){currentQuote.status='Completed'; currentQuote.completedAt=q.completedAt; currentQuote.completedVia='crew'; if($('quoteStatus'))$('quoteStatus').value='Completed';}
+            adoptSaved(c,q);
+          }
+        }catch(e){}
+      }
+    }
+    if(changed){saveLocal(); saveNow(); if(!isTyping())renderAll();}
+  }
   window.confirmSchedule=function(){
     if(!scheduleDialogTarget)return;
     const {cid,qid}=scheduleDialogTarget;
@@ -948,21 +1046,29 @@
     if(endDate===date && start && end && end<=start)return alert('For a same-day job, end time must be after start time.');
     q.scheduledDate=date; q.startTime=start; q.scheduledEndDate=endDate; q.endTime=end;
     if(!Array.isArray(q.crew))q.crew=[];
+    const ecb=$('schedDlgEmailCrew'); const sendCrew=!!(ecb&&ecb.checked&&crewEmail());
+    const crewKind=q.crewNotifiedAt?'updated':'new';
+    if(sendCrew){if(!q.jobToken)q.jobToken=makeToken(); q.crewNotifiedAt=new Date().toISOString();}
     q.updatedAt=new Date().toISOString(); c.updatedAt=q.updatedAt;
     // keep the open quote in sync if it happens to be this same one
     if(currentQuote&&currentQuote.id===qid){currentQuote.scheduledDate=date; currentQuote.startTime=start; currentQuote.scheduledEndDate=endDate; currentQuote.endTime=end;}
+    adoptSaved(c,q);
     scheduleAnchor=parseYmd(date);
     // save the edited array quote DIRECTLY — do NOT route through persistCurrentQuote,
     // which would overwrite this customer's quote with the (different) on-screen currentQuote.
     closeScheduleDialog(); saveLocal(); saveNow(); renderSchedule(); renderAll();
+    if(sendCrew)notifyCrew(c,q,crewKind);
   }
   window.unschedule=function(cid,qid){
     const c=state.customers.find(x=>x.id===cid); if(!c)return;
     const q=(c.quotes||[]).find(x=>x.id===qid); if(!q)return;
-    if(!confirm('Remove this job from the schedule? It goes back to Ready to Schedule.'))return;
-    delete q.scheduledDate; delete q.startTime; delete q.endTime; delete q.scheduledEndDate;
+    const tellCrew=!!(q.crewNotifiedAt&&q.jobToken&&crewEmail());
+    if(!confirm('Remove this job from the schedule? It goes back to Ready to Schedule.'+(tellCrew?'\n\nThe crew lead ('+crewEmail()+') will be emailed that it is cancelled.':'')))return;
+    const before=clone(q);
+    delete q.scheduledDate; delete q.startTime; delete q.endTime; delete q.scheduledEndDate; delete q.crewNotifiedAt;
     q.updatedAt=new Date().toISOString(); c.updatedAt=q.updatedAt;
-    scheduleSave(); saveNow(); renderSchedule(); renderAll();
+    adoptSaved(c,q); scheduleSave(); saveNow(); renderSchedule(); renderAll();
+    if(tellCrew)notifyCrew(c,before,'cancelled');
   }
   // ---- desktop drag to move a job to another day (keeps its times) ----
   let scheduleDrag=null;
@@ -984,7 +1090,8 @@
       q.scheduledEndDate=dateKey;
     }
     q.updatedAt=new Date().toISOString(); c.updatedAt=q.updatedAt;
-    scheduleSave(); saveNow(); renderSchedule();
+    adoptSaved(c,q); scheduleSave(); saveNow(); renderSchedule();
+    if(q.crewNotifiedAt&&q.jobToken)notifyCrew(c,q,'updated');
   }
   function renderTeamAccess(){
     const box=$('teamAccessList'); if(!box)return;
@@ -1352,6 +1459,7 @@
   function renderSettings(){
     ['standardRate','riskyRate','haulRatio','minCharge'].forEach(id=>{if($(id))$(id).value=state.settings[id]});
     if($('quoteNotes'))$('quoteNotes').value=state.settings.quoteNotes||'';
+    if($('crewLeadEmail'))$('crewLeadEmail').value=state.settings.crewLeadEmail||'';
     ['deadwoodRisky','hazardRisky','stormRisky'].forEach(k=>{if($(k))$(k).checked=!!state.settings[k]});
     // working-hours dropdowns (0–23), showing readable times
     const ws=$('workStartHour'), we=$('workEndHour');
@@ -1424,6 +1532,7 @@
       <label>End time</label>
       <input id="schedDlgEnd" type="time" step="3600" oninput="schedSpanChanged()" style="display:block;width:100%;box-sizing:border-box" />
       <p class="small" id="schedDlgSpanNote" style="margin-top:8px"></p>
+      <label class="check" style="margin-top:10px"><input type="checkbox" id="schedDlgEmailCrew"><span id="schedDlgEmailCrewText">Email this job to the crew lead</span></label>
       <div class="actions" style="margin-top:14px">
         <button class="btn good" onclick="confirmSchedule()">Save</button>
         <button class="btn" onclick="closeScheduleDialog()">Cancel</button>

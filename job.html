@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tree Hombres Job</title>
+  <style>
+    :root{--bg:#f6f7f8;--card:#fff;--ink:#18212b;--muted:#667085;--line:#d9dee5;--accent:#2563eb;--good:#0f766e;--bad:#b42318}
+    *{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:var(--bg);color:var(--ink);padding:18px}
+    .wrap{max-width:600px;margin:0 auto}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:0 1px 3px rgba(16,24,40,.06)}
+    .brand{text-align:center;margin-bottom:14px}.brand h1{font-size:26px;margin:0 0 4px}
+    h2{font-size:20px;margin:0 0 10px}
+    p{color:var(--muted);line-height:1.5;margin:6px 0}
+    .row{margin:8px 0;font-size:16px;color:var(--ink)}.row b{display:inline-block;min-width:84px;color:var(--muted);font-weight:600}
+    a{color:var(--accent)}
+    pre{white-space:pre-wrap;font-family:inherit;font-size:15px;color:var(--ink);background:#f9fafb;border:1px solid var(--line);border-radius:10px;padding:14px;line-height:1.5;margin:10px 0 0}
+    .btn{width:100%;border:1px solid var(--line);border-radius:10px;padding:16px;font-weight:700;font-size:17px;cursor:pointer;background:#fff;color:var(--ink);margin-top:10px}
+    .btn.good{background:var(--good);border-color:var(--good);color:#fff}
+    .btn:disabled{opacity:.5;cursor:default}
+    .msg{padding:14px;border-radius:10px;margin-top:14px;font-weight:600}
+    .msg.good{background:#ecfdf3;border:1px solid #abefc6;color:#067647}
+    .msg.bad{background:#fef3f2;border:1px solid #fecdca;color:#b42318}
+    .msg.info{background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af}
+    .center{text-align:center}.hidden{display:none}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand"><h1>Tree Hombres</h1><p>Scheduled job</p></div>
+    <div class="card">
+      <div id="loading" class="center"><p>Loading the job...</p></div>
+      <div id="content" class="hidden">
+        <h2 id="custName"></h2>
+        <div class="row" id="whenRow"><b>When</b><span id="whenText"></span></div>
+        <div class="row" id="addrRow"><b>Address</b><a id="addrLink" target="_blank" rel="noopener"></a></div>
+        <div class="row" id="phoneRow"><b>Phone</b><a id="phoneLink"></a></div>
+        <div class="row" id="hoursRow"><b>Est. time</b><span id="hoursText"></span></div>
+        <pre id="scopeText"></pre>
+        <div id="actionRow">
+          <button class="btn good" id="completeBtn" onclick="askComplete()">Mark Job Complete</button>
+          <div id="confirmRow" class="hidden">
+            <p class="center" style="margin-top:14px;color:var(--ink);font-weight:600">Is this whole job finished? This tells the office to send the invoice.</p>
+            <button class="btn good" id="yesBtn" onclick="complete()">Yes, job is complete</button>
+            <button class="btn" id="noBtn" onclick="cancelAsk()">Not yet</button>
+          </div>
+        </div>
+        <div id="resultMsg"></div>
+      </div>
+      <div id="error" class="hidden"><div class="msg bad" id="errorText"></div></div>
+    </div>
+  </div>
+  <script>
+    const token = new URLSearchParams(location.search).get('t');
+    const $ = id => document.getElementById(id);
+    function showError(msg){ $('loading').classList.add('hidden'); $('content').classList.add('hidden'); $('error').classList.remove('hidden'); $('errorText').textContent = msg; }
+    function lockWith(kind, msg){ $('actionRow').classList.add('hidden'); const m=document.createElement('div'); m.className='msg '+kind; m.textContent=msg; $('resultMsg').innerHTML=''; $('resultMsg').appendChild(m); }
+    function setRow(rowId, show){ $(rowId).classList.toggle('hidden', !show); }
+    async function load(){
+      if(!token){ return showError('This link is missing its code. Please use the link from the job email.'); }
+      try{
+        const r = await fetch('/api/job?t=' + encodeURIComponent(token));
+        const d = await r.json();
+        if(!r.ok){ return showError(d.error || 'This job could not be loaded.'); }
+        $('custName').textContent = d.customerName || 'Customer';
+        $('whenText').textContent = d.whenText || ''; setRow('whenRow', !!d.whenText);
+        $('addrLink').textContent = d.property || ''; $('addrLink').href = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(d.property || ''); setRow('addrRow', !!d.property);
+        $('phoneLink').textContent = d.customerPhone || ''; $('phoneLink').href = 'tel:' + String(d.customerPhone || '').replace(/[^0-9+]/g,''); setRow('phoneRow', !!d.customerPhone);
+        $('hoursText').textContent = d.hoursText || ''; setRow('hoursRow', !!d.hoursText);
+        $('scopeText').textContent = d.scopeText || ''; $('scopeText').classList.toggle('hidden', !d.scopeText);
+        $('loading').classList.add('hidden'); $('content').classList.remove('hidden');
+        if(d.status === 'completed'){ lockWith('good', 'This job is marked complete. Thank you!'); }
+        else if(d.status !== 'scheduled'){ lockWith('info', 'This job is no longer on the schedule. Check with the office for the latest.'); }
+      }catch(e){ showError('Something went wrong loading the job. Please try again.'); }
+    }
+    function askComplete(){ $('completeBtn').classList.add('hidden'); $('confirmRow').classList.remove('hidden'); }
+    function cancelAsk(){ $('completeBtn').classList.remove('hidden'); $('confirmRow').classList.add('hidden'); }
+    async function complete(){
+      $('yesBtn').disabled = true; $('noBtn').disabled = true; $('yesBtn').textContent = 'Saving...';
+      try{
+        const r = await fetch('/api/job', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ t: token, action: 'complete' }) });
+        const d = await r.json();
+        if(!r.ok){
+          if(d.status === 'completed'){ lockWith('good', 'This job was already marked complete. Thank you!'); }
+          else if(d.status){ lockWith('info', d.error || 'This job is no longer on the schedule.'); }
+          else { $('yesBtn').disabled = false; $('noBtn').disabled = false; $('yesBtn').textContent = 'Yes, job is complete'; const m=document.createElement('div'); m.className='msg bad'; m.textContent = d.error || 'Could not save. Please try again.'; $('resultMsg').innerHTML=''; $('resultMsg').appendChild(m); }
+          return;
+        }
+        lockWith('good', 'Job marked complete. The office has been notified. Thank you!');
+      }catch(e){
+        $('yesBtn').disabled = false; $('noBtn').disabled = false; $('yesBtn').textContent = 'Yes, job is complete';
+        const m=document.createElement('div'); m.className='msg bad'; m.textContent='Could not reach the server. Please try again.'; $('resultMsg').innerHTML=''; $('resultMsg').appendChild(m);
+      }
+    }
+    load();
+  </script>
+</body>
+</html>
