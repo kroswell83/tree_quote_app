@@ -181,12 +181,14 @@
   const TRIM_NO_DEADWOOD=['Lot pass','Sprouts and suckers only'];
   // only the combined scopes need spelling out; the other two say what they are
   const TRIM_SCOPE_LABELS={
-    'Lot pass':'Lot pass (quick pass, heavily treed lots)',
+    'Lot pass':'Quick Pass (Light Canopy Lift and roof clearance)',
     'Maintenance trim':'Maintenance trim (deadwood + canopy raise)',
     'Standard':'Standard (deadwood + canopy raise + suckers)',
     'Heavy':'Heavy (standard + thinning & reduction)'
   };
   const scopeLabel=k=>TRIM_SCOPE_LABELS[k]||k;
+  // saved quotes store this scope as 'Lot pass'; it is shown everywhere as Quick Pass
+  const scopeName=k=>k==='Lot pass'?'Quick Pass':k;
   const defaultTreeTypes=['Live Oak','Texas Red Oak / Spanish Oak','Post Oak','Bur Oak','Lacey Oak','Cedar Elm','Pecan','Ashe Juniper / Cedar','Hackberry','Texas Ash','Sycamore','Bald Cypress','Texas Mountain Laurel','Texas Redbud','Crepe Myrtle','Mexican Plum','Escarpment Black Cherry','Other'];
   // ---- per-unit rates: minutes per foot of height, per foot of canopy, per inch of DBH ----
   // winner-takes-all: each service charges whichever measurement implies the most time.
@@ -962,7 +964,7 @@
   }
   function jobScopeText(q){
     return (q.trees||[]).map(t=>{
-      const sv=services.filter(x=>t.services&&t.services[x]).map(x=>x===TRIM?`${x} (${trimScopeOf(t)})`:x===HAZARD&&hazardCount(t)>1?`${x} x${hazardCount(t)}`:x);
+      const sv=services.filter(x=>t.services&&t.services[x]).map(x=>x===TRIM?`${x} (${scopeName(trimScopeOf(t))})`:x===HAZARD&&hazardCount(t)>1?`${x} x${hazardCount(t)}`:x);
       const d=String(t.description||'').trim();
       const head=(treeQty(t)>1?treeQty(t)+' x ':'')+(t.type&&t.type!=='Other'?t.type:'Tree');
       return '- '+head+(sv.length?': '+sv.join(', '):'')+(t.haul==='Yes'?' (haul away)':'')+(d?'\n  '+d:'');
@@ -1334,7 +1336,7 @@
   function allCalc(){let base=0,haul=0,treeLabor=0,haulLabor=0,effTotal=0,anyManual=false; currentQuote.trees.forEach(t=>{const c=treeCalc(t);base+=c.base;haul+=c.haulHours;treeLabor+=c.treeLabor;haulLabor+=c.haulLabor;effTotal+=c.total;if(c.manualActive)anyManual=true}); const subtotal=effTotal; const total=anyManual?subtotal:Math.max(subtotal,state.settings.minCharge); return{base,haul,treeLabor,haulLabor,subtotal,total,anyManual,treeCount:totalTreeCount()}}
   function selectedServices(){const set=new Set(); currentQuote.trees.forEach(t=>services.forEach(s=>{if(t.services&&t.services[s])set.add(s)})); return [...set];}
   function makeCustomerQuote(){const c=activeCustomer(); const calc=allCalc(); const svc=selectedServices(); let lines=[]; lines.push('TREE SERVICE QUOTE'); lines.push(''); if(c){lines.push('Customer: '+(c.name||'')); lines.push('Property: '+(c.address||'')); if(c.phone)lines.push('Phone: '+c.phone); if(c.email)lines.push('Email: '+c.email); lines.push('');} const qn=(currentQuote.name||'').trim(); if(qn&&qn.toLowerCase()!=='new quote'){lines.push('Quote: '+qn); lines.push('');} lines.push('Services Included:'); if(svc.length)svc.forEach(s=>lines.push('- '+s)); else lines.push('- No services selected'); lines.push(''); const described=currentQuote.trees.filter(t=>String(t.description||'').trim()); if(described.length){lines.push('Scope of Work:'); described.forEach(t=>{const d=String(t.description).trim(); const label=(t.type&&t.type!=='Other')?t.type+': ':''; lines.push('- '+label+d);}); lines.push('');} lines.push('Tree count: '+totalTreeCount()); lines.push('Debris haul away: '+(currentQuote.trees.some(t=>t.haul==='Yes')?'Included where selected':'Not included')); lines.push(''); lines.push('Quote Price: '+money(calc.total)); const notes=String(state.settings.quoteNotes||'').trim(); if(notes){lines.push(''); lines.push('Notes:'); notes.split(/\r?\n/).filter(Boolean).forEach(n=>lines.push('- '+n.replace(/^[-•]\s*/,'')));} return lines.join('\n');}
-  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY',...(currentQuote.status==='Approved'&&currentQuote.approvedVia?['Approval: '+(currentQuote.approvedVia==='verbal'?'APPROVED VERBALLY (marked by hand)':'approved by customer link')+(currentQuote.approvedAt?' on '+new Date(currentQuote.approvedAt).toLocaleDateString():'')]:[]),'Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${trimScopeOf(t)})`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)}${tc.hoursFromPrice?' (est. from price)':''} | Haul hrs: ${tc.haulHours.toFixed(2)} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
+  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY',...(currentQuote.status==='Approved'&&currentQuote.approvedVia?['Approval: '+(currentQuote.approvedVia==='verbal'?'APPROVED VERBALLY (marked by hand)':'approved by customer link')+(currentQuote.approvedAt?' on '+new Date(currentQuote.approvedAt).toLocaleDateString():'')]:[]),'Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${scopeName(trimScopeOf(t))})`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)}${tc.hoursFromPrice?' (est. from price)':''} | Haul hrs: ${tc.haulHours.toFixed(2)} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
   function makeToken(){
     // long unguessable token: 48 hex chars. Hex only, so no +/-_ to trip URLs or regex.
     const bytes=new Uint8Array(24); crypto.getRandomValues(bytes);
@@ -1419,7 +1421,7 @@
       const trimOn=!!(t.services&&t.services[TRIM]);
       const hazardOn=!!(t.services&&t.services[HAZARD]);
       const removalOn=!!(t.services&&t.services[REMOVAL]);
-      const selected=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${trimScopeOf(t)})`:s===HAZARD&&hazardCount(t)>1?`${s} x${hazardCount(t)}`:s);
+      const selected=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${scopeName(trimScopeOf(t))})`:s===HAZARD&&hazardCount(t)>1?`${s} x${hazardCount(t)}`:s);
       const serviceSummary=selected.length?selected.join(', '):'No services selected';
       const svc=services.map(s=>`<label class="check"><input type="checkbox" ${t.services&&t.services[s]?'checked':''} onchange="toggleService('${t.id}','${attr(s)}',this.checked)"><span>${esc(s)}</span></label>`).join('');
       div.innerHTML=`
@@ -1486,7 +1488,7 @@
       <div class="divider"></div>
       <p class="small">Maintenance trim, Standard and Heavy are calculated automatically from the component numbers above, so there is nothing to set here. Maintenance trim = deadwood + canopy raise. Standard = deadwood + canopy raise + suckers. Heavy = Standard + thinning &amp; reduction.</p>
       <div class="divider"></div>
-      ${rateRow('Lot pass (quick pass, heavily treed lots)',S.lotPass||defaultLotPass,`updateLotPass('h',this.value)`,`updateLotPass('c',this.value)`,`updateLotPass('d',this.value)`,true)}
+      ${rateRow('Quick Pass (Light Canopy Lift and roof clearance)',S.lotPass||defaultLotPass,`updateLotPass('h',this.value)`,`updateLotPass('c',this.value)`,`updateLotPass('d',this.value)`,true)}
       <label>Haul × (multiplies the base haul ratio)</label><input type="number" step="0.25" value="${haulMult(TRIM)}" oninput="updateServiceHaulMult('${attr(TRIM)}',this.value)">`;
     box.appendChild(trimCard);
 
