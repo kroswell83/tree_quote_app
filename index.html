@@ -143,7 +143,7 @@
   </section>
 
   <section id="settings" class="hidden grid two">
-    <div class="card"><h2>Rates</h2><label>Standard hourly rate</label><input type="number" id="standardRate" oninput="updateSetting('standardRate', this.value)" /><label>Risky hourly rate</label><input type="number" id="riskyRate" oninput="updateSetting('riskyRate', this.value)" /><label>Haul away labor ratio</label><input type="number" step="0.1" id="haulRatio" oninput="updateSetting('haulRatio', this.value)" /><p class="small">Base ratio for all services. Each service can multiply this on the Service Hours card below.</p><label>Minimum job charge</label><input type="number" id="minCharge" oninput="updateSetting('minCharge', this.value)" /><div class="divider"></div><label class="check"><input type="checkbox" id="deadwoodRisky" onchange="updateBoolSetting('deadwoodRisky', this.checked)"><span>Bill deadwood hours at the risky rate</span></label><label class="check" style="margin-top:6px"><input type="checkbox" id="hazardRisky" onchange="updateBoolSetting('hazardRisky', this.checked)"><span>Bill hazard limb hours at the risky rate</span></label><label class="check" style="margin-top:6px"><input type="checkbox" id="stormRisky" onchange="updateBoolSetting('stormRisky', this.checked)"><span>Bill storm cleanup hours at the risky rate</span></label><p class="small">Each applies the risky rate to only that service's minutes. Everything else on the tree stays standard. Removals are set per tree instead, since it depends on the landing.</p></div>
+    <div class="card"><h2>Rates</h2><label>Standard hourly rate</label><input type="number" id="standardRate" oninput="updateSetting('standardRate', this.value)" /><label>Risky hourly rate</label><input type="number" id="riskyRate" oninput="updateSetting('riskyRate', this.value)" /><label>Haul away labor ratio</label><input type="number" step="0.1" id="haulRatio" oninput="updateSetting('haulRatio', this.value)" /><p class="small">Base ratio for all services. Each service can multiply this on the Service Hours card below.</p><label>Minimum job charge</label><input type="number" id="minCharge" oninput="updateSetting('minCharge', this.value)" /><div class="divider"></div><label class="check"><input type="checkbox" id="deadwoodRisky" onchange="updateBoolSetting('deadwoodRisky', this.checked)"><span>Bill deadwood hours at the risky rate (old trim quotes only)</span></label><label class="check" style="margin-top:6px"><input type="checkbox" id="hazardRisky" onchange="updateBoolSetting('hazardRisky', this.checked)"><span>Bill hazard limb hours at the risky rate</span></label><label class="check" style="margin-top:6px"><input type="checkbox" id="stormRisky" onchange="updateBoolSetting('stormRisky', this.checked)"><span>Bill storm cleanup hours at the risky rate</span></label><p class="small">Each applies the risky rate to only that service's minutes. Everything else on the tree stays standard. Removals are set per tree instead, since it depends on the landing.</p></div>
     <div class="card"><h2>Working Hours</h2><p class="small">The daily start and end used to spread multi-day jobs across the calendar. A full day counts as end minus start.</p><div class="row"><div><label>Day starts at</label><select id="workStartHour" onchange="updateSetting('workStartHour', this.value)"></select></div><div><label>Day ends at</label><select id="workEndHour" onchange="updateSetting('workEndHour', this.value)"></select></div></div><p class="small" id="workHoursNote" style="margin-top:8px"></p></div>
     <div class="card"><h2>Crew</h2><p class="small">Who gets the job email when you put a job on the schedule. That email carries the link the crew taps when the job is finished.</p><label>Crew lead email</label><input type="email" id="crewLeadEmail" placeholder="lead@example.com" onchange="updateTextSetting('crewLeadEmail', this.value.trim())" /></div>
     <div class="card"><h2>Customer Quote Notes</h2><p class="small">These notes appear on the customer-facing quote. Leave blank to hide the Notes section.</p><label>Quote notes</label><textarea id="quoteNotes" rows="5" oninput="updateTextSetting('quoteNotes', this.value)"></textarea></div>
@@ -167,7 +167,13 @@
   import { getFirestore, doc, getDoc, setDoc, onSnapshot, runTransaction, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js';
 
   const TRIM='Tree Trimming', HAZARD='Hazard Limb Removal', STORM='Storm Cleanup', REMOVAL='Tree Removal';
-  const services=[TRIM,HAZARD,STORM,REMOVAL,'Mistletoe Removal'];
+  const FENCE='Fence Line Cutback';
+  const services=[TRIM,HAZARD,STORM,REMOVAL,'Mistletoe Removal',FENCE];
+  // Trim levels: flat price per tree at any size, haul included, compounding multi-tree discount.
+  const TRIM_LEVELS=['Basic','Healthy','Manicured'];
+  const TRIM_LEVEL_DESC={Basic:'raise and balance canopy, clear roof',Healthy:'Basic Trim plus all deadwood removed',Manicured:'Healthy Trim plus sprouts and suckers removed'};
+  const defaultTrimPrices={Basic:250,Healthy:500,Manicured:750};
+  const isTrimLevel=k=>TRIM_LEVELS.includes(k);
   // permanent owner: always allowed, cannot be removed from the access list
   const OWNER_EMAIL='crosby_keith@ymail.com';
   // one company, fixed internally. access is controlled by the email allow-list, not this id.
@@ -188,7 +194,7 @@
   };
   const scopeLabel=k=>TRIM_SCOPE_LABELS[k]||k;
   // saved quotes store this scope as 'Lot pass'; it is shown everywhere as Quick Pass
-  const scopeName=k=>k==='Lot pass'?'Quick Pass':k;
+  const scopeName=k=>k==='Lot pass'?'Quick Pass':isTrimLevel(k)?k+' Trim':k;
   const defaultTreeTypes=['Live Oak','Texas Red Oak / Spanish Oak','Post Oak','Bur Oak','Lacey Oak','Cedar Elm','Pecan','Ashe Juniper / Cedar','Hackberry','Texas Ash','Sycamore','Bald Cypress','Texas Mountain Laurel','Texas Redbud','Crepe Myrtle','Mexican Plum','Escarpment Black Cherry','Other'];
   // ---- per-unit rates: minutes per foot of height, per foot of canopy, per inch of DBH ----
   // winner-takes-all: each service charges whichever measurement implies the most time.
@@ -222,7 +228,7 @@
   // which scopes carry no risky-billable deadwood
   const defaultHaulMult={}; services.forEach(s=>defaultHaulMult[s]=1); defaultHaulMult[REMOVAL]=2;
   const defaultSpecies={}; defaultTreeTypes.forEach(t=>defaultSpecies[t]=1);
-  const defaultSettings={standardRate:125,riskyRate:185,haulRatio:1,minCharge:500,workStartHour:6,workEndHour:21,quoteNotes:'Quote does not include additional hidden hazards or work not listed above.',components:structuredClone(defaultComponents),lotPass:structuredClone(defaultLotPass),serviceRates:structuredClone(defaultServiceRates),serviceHaulMult:defaultHaulMult,deadwoodRisky:false,hazardRisky:true,stormRisky:false,species:defaultSpecies,allowedEmails:[],notifyEmails:[OWNER_EMAIL]};
+  const defaultSettings={standardRate:125,riskyRate:185,haulRatio:1,minCharge:500,workStartHour:6,workEndHour:21,quoteNotes:'Quote does not include additional hidden hazards or work not listed above.',components:structuredClone(defaultComponents),lotPass:structuredClone(defaultLotPass),serviceRates:structuredClone(defaultServiceRates),serviceHaulMult:defaultHaulMult,deadwoodRisky:false,hazardRisky:true,stormRisky:false,trimPrices:{...defaultTrimPrices},trimDiscountPct:5,fenceRate:10,fenceMin:150,species:defaultSpecies,allowedEmails:[],notifyEmails:[OWNER_EMAIL]};
   let state={settings:structuredClone(defaultSettings),treeTypes:[...defaultTreeTypes],customers:[],companyId:'tree-company'};
   let currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
   let activeCustomerId=null, activeQuoteId=null, quoteEditUnlocked=false;
@@ -254,6 +260,11 @@
     Object.keys(defaultServiceRates).forEach(k=>{if(!s.serviceRates[k])s.serviceRates[k]=clone(defaultServiceRates[k])});
     // drop dead bucket-era settings if an old save carried them in
     ['serviceHours','trimScopes','trimDeadwood','smallMaxHeight','smallMaxDBH','smallMaxCanopy','mediumMaxHeight','mediumMaxDBH','mediumMaxCanopy'].forEach(k=>delete s[k]);
+    if(!s.trimPrices)s.trimPrices={};
+    TRIM_LEVELS.forEach(k=>{if(s.trimPrices[k]===undefined)s.trimPrices[k]=defaultTrimPrices[k]});
+    if(s.trimDiscountPct===undefined)s.trimDiscountPct=5;
+    if(s.fenceRate===undefined)s.fenceRate=10;
+    if(s.fenceMin===undefined)s.fenceMin=150;
     if(s.deadwoodRisky===undefined)s.deadwoodRisky=false;
     if(s.hazardRisky===undefined)s.hazardRisky=true;
     if(s.stormRisky===undefined)s.stormRisky=false;
@@ -915,7 +926,7 @@
   // ---- schedule actions ----
   let scheduleDialogTarget=null;
   function quoteHours(q){
-    const live=(q.trees||[]).reduce((sum,t)=>{const tc=treeCalc(t); return sum+tc.base+tc.haulHours;},0);
+    const live=(q.trees||[]).reduce((sum,t)=>{const tc=treeCalc(t,q.trees); return sum+tc.base+tc.haulHours;},0);
     return live>0?live:Number(q.jobHours||0);
   }
   function openSchedulePicker(cid,qid,existing){
@@ -964,7 +975,7 @@
   }
   function jobScopeText(q){
     return (q.trees||[]).map(t=>{
-      const sv=services.filter(x=>t.services&&t.services[x]).map(x=>x===TRIM?`${x} (${scopeName(trimScopeOf(t))})`:x===HAZARD&&hazardCount(t)>1?`${x} x${hazardCount(t)}`:x);
+      const sv=services.filter(x=>t.services&&t.services[x]).map(x=>x===TRIM?`${x} (${scopeName(trimScopeOf(t))})`:x===HAZARD&&hazardCount(t)>1?`${x} x${hazardCount(t)}`:x===FENCE&&fenceFeet(t)?`${x} (${fenceFeet(t)} ft)`:x);
       const d=String(t.description||'').trim();
       const head=(treeQty(t)>1?treeQty(t)+' x ':'')+(t.type&&t.type!=='Other'?t.type:'Tree');
       return '- '+head+(sv.length?': '+sv.join(', '):'')+(t.haul==='Yes'?' (haul away)':'')+(d?'\n  '+d:'');
@@ -1240,7 +1251,7 @@
   window.updateTreeManualPrice=(id,value)=>{const t=currentQuote.trees.find(x=>x.id===id); if(!t)return; t.manualPrice=value; scheduleSave(); renderAll();}
   window.clearTreeManualPrice=(id)=>{const t=currentQuote.trees.find(x=>x.id===id); if(!t)return; t.manualPrice=''; scheduleSave(); renderAll();}
   window.toggleTreeCollapsed=id=>{const t=currentQuote.trees.find(x=>x.id===id); if(!t)return; t.collapsed=!t.collapsed; scheduleSave(); renderAll();}
-  window.toggleService=(id,service,checked)=>{const t=currentQuote.trees.find(x=>x.id===id); if(!t)return; t.services=t.services||{}; t.services[service]=checked; scheduleSave(); renderAll();}
+  window.toggleService=(id,service,checked)=>{const t=currentQuote.trees.find(x=>x.id===id); if(!t)return; t.services=t.services||{}; t.services[service]=checked; if(service===TRIM&&checked&&!t.trimScope)t.trimScope='Basic'; scheduleSave(); renderAll();}
   window.updateSetting=(field,value)=>{
     state.settings[field]=Number(value);
     // keep the working day sane: end must be after start
@@ -1253,6 +1264,7 @@
     }
     scheduleSave(); renderAll();
   }
+  window.updateTrimPrice=(level,value)=>{const v=Number(value); state.settings.trimPrices=state.settings.trimPrices||{}; state.settings.trimPrices[level]=(isFinite(v)&&v>=0)?v:defaultTrimPrices[level]; scheduleSave(); renderAll();}
   window.updateTextSetting=(field,value)=>{state.settings[field]=value; scheduleSave(); renderAll();}
   window.updateComponent=(key,axis,value)=>{if(!state.settings.components[key])state.settings.components[key]=clone(defaultComponents[key]); state.settings.components[key][axis]=Number(value); scheduleSave(); renderAll();}
   window.updateLotPass=(axis,value)=>{if(!state.settings.lotPass)state.settings.lotPass=clone(defaultLotPass); state.settings.lotPass[axis]=Number(value); scheduleSave(); renderAll();}
@@ -1265,7 +1277,32 @@
   function treeQty(t){const q=Math.floor(Number(t.qty||1)); return q>0?q:1}
   function totalTreeCount(){return currentQuote.trees.reduce((sum,t)=>sum+treeQty(t),0)}
   function haulMult(s){const m=state.settings.serviceHaulMult?.[s]; return m===undefined?1:Number(m)}
-  function trimScopeOf(t){const sc=t.trimScope||'Standard'; return TRIM_RECIPES.hasOwnProperty(sc)?sc:'Standard'}
+  // new levels are Basic/Healthy/Manicured. Anything else is a scope from before the levels existed
+  // and keeps the old measurement-based pricing, so quotes made back then come out the same.
+  function trimScopeOf(t){const sc=t.trimScope; if(isTrimLevel(sc))return sc; return (sc&&TRIM_RECIPES.hasOwnProperty(sc))?sc:'Basic'}
+  function isOldTrim(t){return !!(t.services&&t.services[TRIM])&&!isTrimLevel(trimScopeOf(t))}
+  // Flat trim pricing for a whole quote: every trim tree (quantity counted) is lined up most expensive
+  // first; the first is full price and each one after costs (100 - discount)% of what its slot would
+  // have cost before, compounding. Returns Map(tree card -> {price, list}) for the whole card.
+  function trimPlan(trees){
+    const S=state.settings, P=S.trimPrices||defaultTrimPrices;
+    const keep=1-Math.min(100,Math.max(0,Number(S.trimDiscountPct)||0))/100;
+    const units=[];
+    (trees||[]).forEach(t=>{
+      if(!(t.services&&t.services[TRIM]))return;
+      const lv=trimScopeOf(t); if(!isTrimLevel(lv))return;
+      const pv=Number(P[lv]); const price=(isFinite(pv)&&pv>=0)?pv:defaultTrimPrices[lv];
+      const q=treeQty(t); for(let i=0;i<q;i++)units.push({t,price});
+    });
+    units.sort((a,b)=>b.price-a.price);
+    const map=new Map(); let f=1;
+    units.forEach(u=>{const m=map.get(u.t)||{price:0,list:0}; m.price+=u.price*f; m.list+=u.price; map.set(u.t,m); f*=keep;});
+    return map;
+  }
+  function fenceFeet(t){const n=Number(t.fenceFeet); return (isFinite(n)&&n>0)?n:0}
+  function fencePriceOf(t){const ft=fenceFeet(t); if(!ft)return 0; const S=state.settings; return Math.max(Number(S.fenceMin)||0,ft*(Number(S.fenceRate)||0));}
+  // services priced from measurements (everything except the flat-priced trim levels and fence line)
+  function measuredServiceOn(t){return services.some(s=>t.services&&t.services[s]&&s!==FENCE&&!(s===TRIM&&isTrimLevel(trimScopeOf(t))))}
   function speciesFactor(t){const f=state.settings.species?.[t.type]; const n=Number(f); return (f===undefined||!isFinite(n)||n<=0)?1:n}
   function hazardCount(t){const n=Math.floor(Number(t.hazardCount||1)); return n>0?n:1}
   function treeDims(t){return{h:Number(t.height||0),c:Number(t.canopy||0),d:Number(t.dbh||0)}}
@@ -1300,13 +1337,17 @@
     if(!isFinite(n)||n<0)return{active:false,value:0};
     return{active:true,value:n};
   }
-  function treeCalc(t){
+  function treeCalc(t,trees){
     const qty=treeQty(t);
+    const ctx=trees||((currentQuote&&currentQuote.trees&&currentQuote.trees.includes(t))?currentQuote.trees:[t]);
+    let trimPrice=0, trimList=0, fencePrice=0;
     const S=state.settings, std=Number(S.standardRate||0), rsk=Number(S.riskyRate||0), sp=speciesFactor(t);
     let baseMin=0, haulBaseMin=0, riskyMin=0, laborPerMin=0;
     const perMinRateStd=std/60, perMinRateRsk=rsk/60;
     services.forEach(s=>{
       if(!(t.services&&t.services[s]))return;
+      if(s===TRIM&&isTrimLevel(trimScopeOf(t))){const m=trimPlan(ctx).get(t); if(m){trimPrice=m.price; trimList=m.list;} return;}
+      if(s===FENCE){fencePrice=fencePriceOf(t); return;}
       const units=(s===HAZARD)?hazardCount(t):1;
       const mins=serviceMinutes(t,s)*units*sp;
       baseMin+=mins; haulBaseMin+=mins*haulMult(s);
@@ -1322,8 +1363,10 @@
     const haulMin=t.haul==='Yes'?haulBaseMin*Number(S.haulRatio||0):0;
     const haulLaborPer=haulMin*perMinRateStd;
     const baseHrs=baseMin/60, haulHrs=haulMin/60;
-    let base=baseHrs*qty; const haulHours=haulHrs*qty;
-    const treeLabor=laborPerMin*qty, haulLabor=haulLaborPer*qty;
+    // flat-priced work: the price already covers the whole card and haul away; hours = price / standard rate
+    const flat=trimPrice+fencePrice;
+    let base=baseHrs*qty+(std>0?flat/std:0); const haulHours=haulHrs*qty;
+    const treeLabor=laborPerMin*qty+flat, haulLabor=haulLaborPer*qty;
     const calcTotal=treeLabor+haulLabor;
     const mp=manualPriceOf(t);
     const total=mp.active?mp.value:calcTotal;
@@ -1331,12 +1374,26 @@
     // estimate the hours as price / standard hourly rate so the schedule and crew split have a number.
     let hoursFromPrice=false;
     if(mp.active&&(base+haulHours)<=0&&std>0&&mp.value>0){base=mp.value/std; hoursFromPrice=true;}
-    return{hoursFromPrice,qty,sp,perTreeBase:baseHrs,perTreeHaulHours:haulHrs,riskyHrs:(riskyMin/60)*qty,riskyUplift:(rsk-std)*(riskyMin/60)*qty,base,haulHours,treeLabor,haulLabor,calcTotal,manualActive:mp.active,manualPrice:mp.value,total,missingDims:!hasDims(t)&&!!(t.services&&Object.values(t.services).some(Boolean))};
+    return{trimPrice,trimList,fencePrice,hoursFromPrice,qty,sp,perTreeBase:baseHrs,perTreeHaulHours:haulHrs,riskyHrs:(riskyMin/60)*qty,riskyUplift:(rsk-std)*(riskyMin/60)*qty,base,haulHours,treeLabor,haulLabor,calcTotal,manualActive:mp.active,manualPrice:mp.value,total,missingDims:!hasDims(t)&&measuredServiceOn(t)};
   }
   function allCalc(){let base=0,haul=0,treeLabor=0,haulLabor=0,effTotal=0,anyManual=false; currentQuote.trees.forEach(t=>{const c=treeCalc(t);base+=c.base;haul+=c.haulHours;treeLabor+=c.treeLabor;haulLabor+=c.haulLabor;effTotal+=c.total;if(c.manualActive)anyManual=true}); const subtotal=effTotal; const total=anyManual?subtotal:Math.max(subtotal,state.settings.minCharge); return{base,haul,treeLabor,haulLabor,subtotal,total,anyManual,treeCount:totalTreeCount()}}
   function selectedServices(){const set=new Set(); currentQuote.trees.forEach(t=>services.forEach(s=>{if(t.services&&t.services[s])set.add(s)})); return [...set];}
-  function makeCustomerQuote(){const c=activeCustomer(); const calc=allCalc(); const svc=selectedServices(); let lines=[]; lines.push('TREE SERVICE QUOTE'); lines.push(''); if(c){lines.push('Customer: '+(c.name||'')); lines.push('Property: '+(c.address||'')); if(c.phone)lines.push('Phone: '+c.phone); if(c.email)lines.push('Email: '+c.email); lines.push('');} const qn=(currentQuote.name||'').trim(); if(qn&&qn.toLowerCase()!=='new quote'){lines.push('Quote: '+qn); lines.push('');} lines.push('Services Included:'); if(svc.length)svc.forEach(s=>lines.push('- '+s)); else lines.push('- No services selected'); lines.push(''); const described=currentQuote.trees.filter(t=>String(t.description||'').trim()); if(described.length){lines.push('Scope of Work:'); described.forEach(t=>{const d=String(t.description).trim(); const label=(t.type&&t.type!=='Other')?t.type+': ':''; lines.push('- '+label+d);}); lines.push('');} lines.push('Tree count: '+totalTreeCount()); lines.push('Debris haul away: '+(currentQuote.trees.some(t=>t.haul==='Yes')?'Included where selected':'Not included')); lines.push(''); lines.push('Quote Price: '+money(calc.total)); const notes=String(state.settings.quoteNotes||'').trim(); if(notes){lines.push(''); lines.push('Notes:'); notes.split(/\r?\n/).filter(Boolean).forEach(n=>lines.push('- '+n.replace(/^[-•]\s*/,'')));} return lines.join('\n');}
-  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY',...(currentQuote.status==='Approved'&&currentQuote.approvedVia?['Approval: '+(currentQuote.approvedVia==='verbal'?'APPROVED VERBALLY (marked by hand)':'approved by customer link')+(currentQuote.approvedAt?' on '+new Date(currentQuote.approvedAt).toLocaleDateString():'')]:[]),'Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${scopeName(trimScopeOf(t))})`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)}${tc.hoursFromPrice?' (est. from price)':''} | Haul hrs: ${tc.haulHours.toFixed(2)} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
+  function customerServiceLines(){
+    const trees=currentQuote.trees||[], on=(t,s)=>!!(t.services&&t.services[s]), out=[];
+    TRIM_LEVELS.forEach(lv=>{
+      const cnt=trees.reduce((a,t)=>a+((on(t,TRIM)&&trimScopeOf(t)===lv)?treeQty(t):0),0);
+      if(cnt)out.push(lv+' Trim: '+TRIM_LEVEL_DESC[lv]+(cnt>1?' ('+cnt+' trees)':''));
+    });
+    if(trees.some(isOldTrim))out.push(TRIM);
+    services.forEach(s=>{
+      if(s===TRIM||!trees.some(t=>on(t,s)))return;
+      if(s===FENCE){const ft=trees.reduce((a,t)=>a+(on(t,FENCE)?fenceFeet(t):0),0); out.push(FENCE+': cut neighboring trees back to the fence line'+(ft?' ('+ft+' ft)':''));}
+      else out.push(s);
+    });
+    return out;
+  }
+  function makeCustomerQuote(){const c=activeCustomer(); const calc=allCalc(); const svc=customerServiceLines(); let lines=[]; lines.push('TREE SERVICE QUOTE'); lines.push(''); if(c){lines.push('Customer: '+(c.name||'')); lines.push('Property: '+(c.address||'')); if(c.phone)lines.push('Phone: '+c.phone); if(c.email)lines.push('Email: '+c.email); lines.push('');} const qn=(currentQuote.name||'').trim(); if(qn&&qn.toLowerCase()!=='new quote'){lines.push('Quote: '+qn); lines.push('');} lines.push('Services Included:'); if(svc.length)svc.forEach(s=>lines.push('- '+s)); else lines.push('- No services selected'); lines.push(''); const described=currentQuote.trees.filter(t=>String(t.description||'').trim()); if(described.length){lines.push('Scope of Work:'); described.forEach(t=>{const d=String(t.description).trim(); const label=(t.type&&t.type!=='Other')?t.type+': ':''; lines.push('- '+label+d);}); lines.push('');} lines.push('Tree count: '+totalTreeCount()); lines.push('Debris haul away: '+(currentQuote.trees.some(t=>t.haul==='Yes')?'Included where selected':'Not included')); lines.push(''); lines.push('Quote Price: '+money(calc.total)); const notes=String(state.settings.quoteNotes||'').trim(); if(notes){lines.push(''); lines.push('Notes:'); notes.split(/\r?\n/).filter(Boolean).forEach(n=>lines.push('- '+n.replace(/^[-•]\s*/,'')));} return lines.join('\n');}
+  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY',...(currentQuote.status==='Approved'&&currentQuote.approvedVia?['Approval: '+(currentQuote.approvedVia==='verbal'?'APPROVED VERBALLY (marked by hand)':'approved by customer link')+(currentQuote.approvedAt?' on '+new Date(currentQuote.approvedAt).toLocaleDateString():'')]:[]),'Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${scopeName(trimScopeOf(t))})`:s===FENCE&&fenceFeet(t)?`${s} (${fenceFeet(t)} ft)`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)}${tc.hoursFromPrice?' (est. from price)':''} | Haul hrs: ${tc.haulHours.toFixed(2)} ${tc.trimList>0?` | Trim: ${money(tc.trimPrice)} (list ${money(tc.trimList)})`:''}${tc.fencePrice>0?` | Fence line: ${money(tc.fencePrice)}`:''} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
   function makeToken(){
     // long unguessable token: 48 hex chars. Hex only, so no +/-_ to trip URLs or regex.
     const bytes=new Uint8Array(24); crypto.getRandomValues(bytes);
@@ -1421,7 +1478,9 @@
       const trimOn=!!(t.services&&t.services[TRIM]);
       const hazardOn=!!(t.services&&t.services[HAZARD]);
       const removalOn=!!(t.services&&t.services[REMOVAL]);
-      const selected=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${scopeName(trimScopeOf(t))})`:s===HAZARD&&hazardCount(t)>1?`${s} x${hazardCount(t)}`:s);
+      const fenceOn=!!(t.services&&t.services[FENCE]);
+      const oldTrim=isOldTrim(t), TP=state.settings.trimPrices||defaultTrimPrices;
+      const selected=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${scopeName(trimScopeOf(t))})`:s===HAZARD&&hazardCount(t)>1?`${s} x${hazardCount(t)}`:s===FENCE&&fenceFeet(t)?`${s} (${fenceFeet(t)} ft)`:s);
       const serviceSummary=selected.length?selected.join(', '):'No services selected';
       const svc=services.map(s=>`<label class="check"><input type="checkbox" ${t.services&&t.services[s]?'checked':''} onchange="toggleService('${t.id}','${attr(s)}',this.checked)"><span>${esc(s)}</span></label>`).join('');
       div.innerHTML=`
@@ -1440,7 +1499,8 @@
           <div class="three"><div><label>Height ft</label><input type="number" min="0" value="${t.height||''}" oninput="updateTree('${t.id}','height',this.value)"></div><div><label>Canopy ft</label><input type="number" min="0" value="${t.canopy||''}" oninput="updateTree('${t.id}','canopy',this.value)"></div><div><label>DBH in</label><input type="number" min="0" value="${t.dbh||''}" oninput="updateTree('${t.id}','dbh',this.value)"></div></div>
           ${c.missingDims?'<div class="warn" style="margin-top:8px;font-size:12px">Enter at least one measurement (height, canopy, or DBH) to price this tree.</div>':''}
           <label>Services</label><div class="service-grid">${svc}</div>
-          ${trimOn?`<label>Trim scope</label><select onchange="updateTree('${t.id}','trimScope',this.value)">${TRIM_SCOPES.map(k=>`<option value="${esc(k)}" ${k===trimScopeOf(t)?'selected':''}>${esc(scopeLabel(k))}</option>`).join('')}</select>`:''}
+          ${trimOn?`<label>Trim level</label><select onchange="updateTree('${t.id}','trimScope',this.value)">${oldTrim?`<option value="${esc(trimScopeOf(t))}" selected>Old pricing: ${esc(scopeName(trimScopeOf(t)))}</option>`:''}${TRIM_LEVELS.map(k=>`<option value="${k}" ${!oldTrim&&k===trimScopeOf(t)?'selected':''}>${k} Trim \u2014 ${money(TP[k])} (${esc(TRIM_LEVEL_DESC[k])})</option>`).join('')}</select>${oldTrim?'<p class="small">This tree was quoted before the trim levels and keeps its old price. Pick a level to switch it to the new pricing.</p>':`<p class="small">Flat price per tree at any size, haul away included. This card: <b>${money(c.trimPrice)}</b>${c.trimList>c.trimPrice+0.005?` after the multi-tree discount (list ${money(c.trimList)})`:''}.</p>`}`:''}
+          ${fenceOn?`<label>Feet of fence line</label><input type="number" min="0" step="1" value="${fenceFeet(t)||''}" onchange="updateTree('${t.id}','fenceFeet',this.value)"><p class="small">${fenceFeet(t)?`Fence line: <b>${money(c.fencePrice)}</b> (${money(state.settings.fenceRate)} per foot, ${money(state.settings.fenceMin)} minimum).`:'Enter the feet of fence line to price this.'} Not multiplied by quantity.</p>`:''}
           ${hazardOn?`<label>Number of hazard limbs</label><input type="number" min="1" step="1" value="${hazardCount(t)}" oninput="updateTree('${t.id}','hazardCount',this.value)">`:''}
           ${removalOn?`<label>Difficult landing or tight drop zone?</label><select onchange="updateTree('${t.id}','removalRisky',this.value)"><option ${t.removalRisky!=='Yes'?'selected':''}>No</option><option ${t.removalRisky==='Yes'?'selected':''}>Yes</option></select><p class="small">Yes bills the removal hours at the risky rate. Trimming and haul are not affected.</p>`:''}
           <label>Description for customer quote (optional)</label>
@@ -1476,21 +1536,19 @@
     const box=$('serviceSettings'); box.innerHTML='';
     const S=state.settings;
 
-    // --- Tree Trimming: components + recipe totals ---
+    // --- Tree Trimming: flat price levels ---
     const trimCard=document.createElement('div'); trimCard.className='card';
-    const compRows=Object.keys(defaultComponents).map(k=>
-      rateRow(COMPONENT_LABELS[k],S.components[k]||defaultComponents[k],
-        `updateComponent('${k}','h',this.value)`,`updateComponent('${k}','c',this.value)`,`updateComponent('${k}','d',this.value)`,false)
-    ).join('<div style="height:6px"></div>');
-    trimCard.innerHTML=`<b>Tree Trimming</b><p class="small">Set the minutes each service takes per foot of height, foot of canopy, and inch of trunk. The tree is priced off whichever of its measurements comes out highest.</p>
-      <b class="small" style="color:var(--ink)">Pruning components</b><p class="small">Deadwood only and Sprouts &amp; suckers only sell these singly. Maintenance trim, Standard and Heavy combine them.</p>
-      ${compRows}
-      <div class="divider"></div>
-      <p class="small">Maintenance trim, Standard and Heavy are calculated automatically from the component numbers above, so there is nothing to set here. Maintenance trim = deadwood + canopy raise. Standard = deadwood + canopy raise + suckers. Heavy = Standard + thinning &amp; reduction.</p>
-      <div class="divider"></div>
-      ${rateRow('Quick Pass (Light Canopy Lift and roof clearance)',S.lotPass||defaultLotPass,`updateLotPass('h',this.value)`,`updateLotPass('c',this.value)`,`updateLotPass('d',this.value)`,true)}
-      <label>Haul × (multiplies the base haul ratio)</label><input type="number" step="0.25" value="${haulMult(TRIM)}" oninput="updateServiceHaulMult('${attr(TRIM)}',this.value)">`;
+    const TPs=S.trimPrices||defaultTrimPrices, disc=Number(S.trimDiscountPct)||0;
+    trimCard.innerHTML=`<b>Tree Trimming</b><p class="small">Flat price per tree at any size. Haul away is included. Scheduler hours for trims are the price divided by your standard hourly rate.</p>
+      <div class="three">${TRIM_LEVELS.map(k=>`<div><label>${k} Trim price</label><input type="number" min="0" step="1" value="${TPs[k]}" onchange="updateTrimPrice('${k}',this.value)"></div>`).join('')}</div>
+      <p class="small">${TRIM_LEVELS.map(k=>`<b>${k}:</b> ${esc(TRIM_LEVEL_DESC[k])}`).join('. ')}.</p>
+      <label>Multi-tree discount % (each additional trim tree, compounding)</label><input type="number" min="0" max="100" step="0.5" value="${disc}" onchange="updateSetting('trimDiscountPct',this.value)">
+      <p class="small">All trim trees on a quote are counted together, most expensive first. The first is full price and each one after is ${disc}% cheaper than the one before it. Quotes made before the trim levels keep their old pricing.</p>`;
     box.appendChild(trimCard);
+    const fenceCard=document.createElement('div'); fenceCard.className='card';
+    fenceCard.innerHTML=`<b>${FENCE}</b><p class="small">Cutting a neighbor's trees back to the fence line. Priced by the foot of fence line, haul away included.</p>
+      <div class="row"><div><label>Price per foot</label><input type="number" min="0" step="0.5" value="${Number(S.fenceRate)||0}" onchange="updateSetting('fenceRate',this.value)"></div><div><label>Minimum charge</label><input type="number" min="0" step="1" value="${Number(S.fenceMin)||0}" onchange="updateSetting('fenceMin',this.value)"></div></div>`;
+    box.appendChild(fenceCard);
 
     // --- the other services ---
     [HAZARD,STORM,REMOVAL,'Mistletoe Removal'].forEach(s=>{
@@ -1521,7 +1579,7 @@
   function renderAll(){renderCustomers(); renderCustomerDetails(); renderQuoteCustomer(); renderTrees(); renderSettings(); renderTreeTypes(); renderSummary(); renderTeamAccess(); if(!$('followup').classList.contains('hidden'))renderFollowUp(); if($('schedule')&&!$('schedule').classList.contains('hidden'))renderSchedule();}
   function esc(s){return String(s??'').replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))}
   function attr(s){return String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')}
-  loadLocal(); ensureSettings(); migrateAll(); if(state.customers.length===0){state.customers.push({id:'samplecustomer',name:'Sample Customer',address:'123 Live Oak Dr, Georgetown, TX',phone:'',email:'',notes:'',quotes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}); activeCustomerId='samplecustomer'} if(currentQuote.trees.length===0){currentQuote.customerId=activeCustomerId; currentQuote.trees.push({id:'sampletree',type:'Live Oak',qty:1,height:35,dbh:18,canopy:35,haul:'Yes',hazardCount:1,removalRisky:'No',trimScope:'Standard',services:{[TRIM]:true}});} syncBase(); setupFirebase(); renderAll();
+  loadLocal(); ensureSettings(); migrateAll(); if(state.customers.length===0){state.customers.push({id:'samplecustomer',name:'Sample Customer',address:'123 Live Oak Dr, Georgetown, TX',phone:'',email:'',notes:'',quotes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}); activeCustomerId='samplecustomer'} if(currentQuote.trees.length===0){currentQuote.customerId=activeCustomerId; currentQuote.trees.push({id:'sampletree',type:'Live Oak',qty:1,height:35,dbh:18,canopy:35,haul:'Yes',hazardCount:1,removalRisky:'No',trimScope:'Basic',services:{[TRIM]:true}});} syncBase(); setupFirebase(); renderAll();
 </script>
   <div id="scheduleDialog" class="hidden" style="position:fixed;inset:0;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:14px;z-index:50">
     <div class="card" style="max-width:420px;width:100%;box-sizing:border-box;overflow:hidden">
