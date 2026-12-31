@@ -122,9 +122,11 @@
       <h2>Quote Summary</h2>
       <div id="quoteCustomerBox"></div>
       <div class="divider"></div>
-      <label>Quote name</label><input id="quoteName" oninput="currentQuote.name=this.value; scheduleSave(); renderSummary();" />
+      <label>Quote name</label><input id="quoteName" oninput="setQuoteName(this.value)" />
       <label>Status</label><select id="quoteStatus" onchange="setQuoteStatus(this.value)"><option>Draft</option><option>Sent</option><option>Approved</option><option>Declined</option><option>Completed</option><option>Lost</option></select>
       <div class="total" id="grandTotal">$0</div>
+      <p id="taxLine" class="small" style="margin:2px 0 6px"></p>
+      <label class="check"><input type="checkbox" id="quoteTaxOn" onchange="setQuoteTax(this.checked)"><span id="quoteTaxLabel">Add sales tax to this quote</span></label>
       <div class="pillrow" style="margin-top:10px"><span class="pill" id="treeCount">0 trees</span><span class="pill" id="hoursTotal">0 hours</span><span class="pill" id="haulHoursTotal">0 haul hrs</span></div>
       <div class="divider"></div>
       <h3>Internal numbers</h3>
@@ -143,7 +145,7 @@
   </section>
 
   <section id="settings" class="hidden grid two">
-    <div class="card"><h2>Rates</h2><label>Standard hourly rate</label><input type="number" id="standardRate" oninput="updateSetting('standardRate', this.value)" /><label>Risky hourly rate</label><input type="number" id="riskyRate" oninput="updateSetting('riskyRate', this.value)" /><label>Haul away labor ratio</label><input type="number" step="0.1" id="haulRatio" oninput="updateSetting('haulRatio', this.value)" /><p class="small">Base ratio for all services. Each service can multiply this on the Service Hours card below.</p><label>Minimum job charge</label><input type="number" id="minCharge" oninput="updateSetting('minCharge', this.value)" /><div class="divider"></div><label class="check"><input type="checkbox" id="deadwoodRisky" onchange="updateBoolSetting('deadwoodRisky', this.checked)"><span>Bill deadwood hours at the risky rate (old trim quotes only)</span></label><label class="check" style="margin-top:6px"><input type="checkbox" id="hazardRisky" onchange="updateBoolSetting('hazardRisky', this.checked)"><span>Bill hazard limb hours at the risky rate</span></label><label class="check" style="margin-top:6px"><input type="checkbox" id="stormRisky" onchange="updateBoolSetting('stormRisky', this.checked)"><span>Bill storm cleanup hours at the risky rate</span></label><p class="small">Each applies the risky rate to only that service's minutes. Everything else on the tree stays standard. Removals are set per tree instead, since it depends on the landing.</p></div>
+    <div class="card"><h2>Rates</h2><label>Standard hourly rate</label><input type="number" id="standardRate" oninput="updateSetting('standardRate', this.value)" /><label>Risky hourly rate</label><input type="number" id="riskyRate" oninput="updateSetting('riskyRate', this.value)" /><label>Haul away labor ratio</label><input type="number" step="0.1" id="haulRatio" oninput="updateSetting('haulRatio', this.value)" /><p class="small">Base ratio for all services. Each service can multiply this on the Service Hours card below.</p><label>Minimum job charge</label><input type="number" id="minCharge" oninput="updateSetting('minCharge', this.value)" /><label>Sales tax %</label><input type="number" step="0.01" min="0" id="salesTaxPct" onchange="updateSetting('salesTaxPct', this.value)" /><p class="small">Added as its own line on the customer quote. New quotes have it on; each quote has a checkbox to turn it off.</p><div class="divider"></div><label class="check"><input type="checkbox" id="deadwoodRisky" onchange="updateBoolSetting('deadwoodRisky', this.checked)"><span>Bill deadwood hours at the risky rate (old trim quotes only)</span></label><label class="check" style="margin-top:6px"><input type="checkbox" id="hazardRisky" onchange="updateBoolSetting('hazardRisky', this.checked)"><span>Bill hazard limb hours at the risky rate</span></label><label class="check" style="margin-top:6px"><input type="checkbox" id="stormRisky" onchange="updateBoolSetting('stormRisky', this.checked)"><span>Bill storm cleanup hours at the risky rate</span></label><p class="small">Each applies the risky rate to only that service's minutes. Everything else on the tree stays standard. Removals are set per tree instead, since it depends on the landing.</p></div>
     <div class="card"><h2>Working Hours</h2><p class="small">The daily start and end used to spread multi-day jobs across the calendar. A full day counts as end minus start.</p><div class="row"><div><label>Day starts at</label><select id="workStartHour" onchange="updateSetting('workStartHour', this.value)"></select></div><div><label>Day ends at</label><select id="workEndHour" onchange="updateSetting('workEndHour', this.value)"></select></div></div><p class="small" id="workHoursNote" style="margin-top:8px"></p></div>
     <div class="card"><h2>Crew</h2><p class="small">Who gets the job email when you put a job on the schedule. That email carries the link the crew taps when the job is finished.</p><label>Crew lead email</label><input type="email" id="crewLeadEmail" placeholder="lead@example.com" onchange="updateTextSetting('crewLeadEmail', this.value.trim())" /></div>
     <div class="card"><h2>Customer Quote Notes</h2><p class="small">These notes appear on the customer-facing quote. Leave blank to hide the Notes section.</p><label>Quote notes</label><textarea id="quoteNotes" rows="5" oninput="updateTextSetting('quoteNotes', this.value)"></textarea></div>
@@ -228,9 +230,9 @@
   // which scopes carry no risky-billable deadwood
   const defaultHaulMult={}; services.forEach(s=>defaultHaulMult[s]=1); defaultHaulMult[REMOVAL]=2;
   const defaultSpecies={}; defaultTreeTypes.forEach(t=>defaultSpecies[t]=1);
-  const defaultSettings={standardRate:125,riskyRate:185,haulRatio:1,minCharge:500,workStartHour:6,workEndHour:21,quoteNotes:'Quote does not include additional hidden hazards or work not listed above.',components:structuredClone(defaultComponents),lotPass:structuredClone(defaultLotPass),serviceRates:structuredClone(defaultServiceRates),serviceHaulMult:defaultHaulMult,deadwoodRisky:false,hazardRisky:true,stormRisky:false,trimPrices:{...defaultTrimPrices},trimDiscountPct:5,fenceRate:10,fenceMin:150,species:defaultSpecies,allowedEmails:[],notifyEmails:[OWNER_EMAIL]};
+  const defaultSettings={standardRate:125,riskyRate:185,haulRatio:1,minCharge:500,workStartHour:6,workEndHour:21,quoteNotes:'Quote does not include additional hidden hazards or work not listed above.',components:structuredClone(defaultComponents),lotPass:structuredClone(defaultLotPass),serviceRates:structuredClone(defaultServiceRates),serviceHaulMult:defaultHaulMult,deadwoodRisky:false,hazardRisky:true,stormRisky:false,trimPrices:{...defaultTrimPrices},trimDiscountPct:5,fenceRate:10,fenceMin:150,salesTaxPct:8.25,species:defaultSpecies,allowedEmails:[],notifyEmails:[OWNER_EMAIL]};
   let state={settings:structuredClone(defaultSettings),treeTypes:[...defaultTreeTypes],customers:[],companyId:'tree-company'};
-  let currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+  let currentQuote={id:uid(),name:'New Quote',status:'Draft',taxOn:true,trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
   let activeCustomerId=null, activeQuoteId=null, quoteEditUnlocked=false;
   // snapshot of the open quote as of the last moment it matched its saved record.
   // persistCurrentQuote compares against it so only fields actually edited on this screen get written.
@@ -241,6 +243,10 @@
   function adoptSaved(c,q){if(currentQuote&&q&&currentQuote.id===q.id){currentQuote=JSON.parse(JSON.stringify(q)); currentQuote.customerId=c.id; syncBase();}}
   let auth=null,db=null,user=null,firebaseReady=false,accessGranted=false,saveTimer=null;
   const $=id=>document.getElementById(id); const money=n=>'$'+Math.round(Number(n||0)).toLocaleString();
+  const money2=n=>'$'+Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  // Sales tax applies to quotes flagged taxOn (every new quote). Tax is figured on the quote price to the cent.
+  function taxPct(){const v=Number(state.settings&&state.settings.salesTaxPct); return (isFinite(v)&&v>0)?v:0;}
+  function taxFor(q,price){const pct=(q&&q.taxOn)?taxPct():0; const subtotal=Math.round(Number(price||0)*100)/100; const tax=Math.round(subtotal*pct)/100; return {pct,subtotal,tax,total:Math.round((subtotal+tax)*100)/100};}
   const moneyShort=n=>{n=Number(n||0); if(n>=1000){const k=n/1000; return '$'+(k>=10?Math.round(k):k.toFixed(1).replace(/\.0$/,''))+'k';} return '$'+Math.round(n);};
   function uid(){return (crypto.randomUUID?crypto.randomUUID():String(Date.now()+Math.random())).replaceAll('-','').slice(0,18)}
   function clone(x){return JSON.parse(JSON.stringify(x))}
@@ -265,6 +271,7 @@
     if(s.trimDiscountPct===undefined)s.trimDiscountPct=5;
     if(s.fenceRate===undefined)s.fenceRate=10;
     if(s.fenceMin===undefined)s.fenceMin=150;
+    if(s.salesTaxPct===undefined)s.salesTaxPct=8.25;
     if(s.deadwoodRisky===undefined)s.deadwoodRisky=false;
     if(s.hazardRisky===undefined)s.hazardRisky=true;
     if(s.stormRisky===undefined)s.stormRisky=false;
@@ -685,6 +692,9 @@
     persistCurrentQuote(); saveLocal(); saveNow(); renderAll();
     emailApprovalConfirmation(cust,customerQuoteTextFor(cust,currentQuote));
   }
+  // inline handlers can only reach window functions, not this module's variables
+  window.setQuoteName=function(v){currentQuote.name=v; scheduleSave(); if($('customerQuoteText'))$('customerQuoteText').value=makeCustomerQuote();}
+  window.setQuoteTax=function(on){currentQuote.taxOn=!!on; scheduleSave(); renderSummary();}
   window.setQuoteStatus=function(v){
     if(v==='Approved'&&currentQuote.status!=='Approved')stampVerbalApproval(currentQuote);
     currentQuote.status=v;
@@ -987,7 +997,7 @@
     await setDoc(doc(db,'jobs',q.jobToken),{
       token:q.jobToken, companyId:state.companyId, quoteId:q.id, customerId:c.id,
       customerName:c.name||'', customerPhone:c.phone||'', customerEmail:c.email||'', property:c.address||'',
-      whenText:jobWhenText(q), hoursText:jobHoursText(q), scopeText:jobScopeText(q), total:Number(q.total||0),
+      whenText:jobWhenText(q), hoursText:jobHoursText(q), scopeText:jobScopeText(q), total:Number(q.total||0), taxPct:taxFor(q,q.total).pct, taxAmount:taxFor(q,q.total).tax, totalWithTax:taxFor(q,q.total).total,
       notifyEmails:(state.settings.notifyEmails&&state.settings.notifyEmails.length?state.settings.notifyEmails:[OWNER_EMAIL]),
       status, updatedAt:new Date().toISOString()
     },{merge:true});
@@ -1121,7 +1131,7 @@
   function activeCustomer(){const c=state.customers.find(x=>x.id===activeCustomerId); return (c&&!c.deleted)?c:null}
   function liveCustomers(){return state.customers.filter(c=>!c.deleted)}
   function liveQuotes(c){return ((c&&c.quotes)||[]).filter(q=>!q.deleted)}
-  window.newCustomer=function(keepQuote){const c={id:uid(),name:'',address:'',phone:'',email:'',notes:'',quotes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; state.customers.unshift(c); activeCustomerId=c.id; if(!keepQuote){currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; } activeQuoteId=null; syncBase(); scheduleSave(); if(!keepQuote)showCustomerDetail(true); renderAll();}
+  window.newCustomer=function(keepQuote){const c={id:uid(),name:'',address:'',phone:'',email:'',notes:'',quotes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; state.customers.unshift(c); activeCustomerId=c.id; if(!keepQuote){currentQuote={id:uid(),name:'New Quote',status:'Draft',taxOn:true,trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; } activeQuoteId=null; syncBase(); scheduleSave(); if(!keepQuote)showCustomerDetail(true); renderAll();}
   window.updateActiveCustomer=function(field,value){const c=activeCustomer(); if(!c)return; c[field]=value; c.updatedAt=new Date().toISOString(); scheduleSave(); renderCustomers(); renderCustomerDetails(); renderSummary();}
   function showCustomerDetail(on){$('customerListView').classList.toggle('hidden',!!on); $('customerDetailView').classList.toggle('hidden',!on);}
   window.backToCustomers=function(){showCustomerDetail(false); renderCustomers();}
@@ -1134,7 +1144,7 @@
     saveLocal(); await saveNow(); renderAll();
     alert('Customer saved.');
   }
-  window.newQuote=function(){currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; activeQuoteId=null; syncBase(); renderAll(); showTab('quote'); scheduleSave();}
+  window.newQuote=function(){currentQuote={id:uid(),name:'New Quote',status:'Draft',taxOn:true,trees:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; activeQuoteId=null; syncBase(); renderAll(); showTab('quote'); scheduleSave();}
   // an in-progress quote is written into its customer's own list, flagged as a draft,
   // so every customer keeps their own and starting another never overwrites one
   // every change to the open quote saves straight into its customer record. no drafts, no revert.
@@ -1202,7 +1212,7 @@
     const c=activeCustomer();
     if(!c){alert('Select or create a customer first.'); return;}
     persistCurrentQuote();
-    currentQuote={id:uid(),name:'New Quote',status:'Draft',trees:[],customerId:c.id,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+    currentQuote={id:uid(),name:'New Quote',status:'Draft',taxOn:true,trees:[],customerId:c.id,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
     activeQuoteId=null; quoteEditUnlocked=false; syncBase(); persistCurrentQuote(); saveLocal(); renderAll(); showTab('quote');
   }
   async function voidApproval(token){
@@ -1226,7 +1236,7 @@
     if(wasSent&&oldToken)voidApproval(oldToken);   // kill the link sitting in the customer's inbox
     persistCurrentQuote(); saveLocal(); scheduleSave(); renderAll();
   }
-    window.duplicateQuote=function(qid){const c=activeCustomer(); if(!c)return; const q=c.quotes.find(x=>x.id===qid); if(!q)return; currentQuote=clone(q); currentQuote.id=uid(); currentQuote.customerId=c.id; currentQuote.name=(currentQuote.name||'Quote')+' Copy'; currentQuote.status='Draft'; ['approvalToken','approvedAt','approvedVia','declinedAt','reopenedAt','scheduledDate','startTime','scheduledEndDate','endTime','crew','lostReason','lostNote','lostAt'].forEach(k=>delete currentQuote[k]); currentQuote.createdAt=new Date().toISOString(); activeQuoteId=null; syncBase(); renderAll(); showTab('quote');}
+    window.duplicateQuote=function(qid){const c=activeCustomer(); if(!c)return; const q=c.quotes.find(x=>x.id===qid); if(!q)return; currentQuote=clone(q); currentQuote.id=uid(); currentQuote.customerId=c.id; currentQuote.name=(currentQuote.name||'Quote')+' Copy'; currentQuote.status='Draft'; currentQuote.taxOn=true; ['approvalToken','approvedAt','approvedVia','declinedAt','reopenedAt','scheduledDate','startTime','scheduledEndDate','endTime','crew','lostReason','lostNote','lostAt'].forEach(k=>delete currentQuote[k]); currentQuote.createdAt=new Date().toISOString(); activeQuoteId=null; syncBase(); renderAll(); showTab('quote');}
   window.deleteQuote=function(qid){const c=activeCustomer(); if(!c)return; if(confirm('Delete this saved quote?')){const q=c.quotes.find(x=>x.id===qid); if(q){q.deleted=true; q.updatedAt=new Date().toISOString();} c.updatedAt=new Date().toISOString(); if(activeQuoteId===qid){activeQuoteId=null; newQuote();} scheduleSave(); renderAll();}}
   function renderQuoteCustomer(){
     const box=$('quoteCustomerBox'); if(!box)return;
@@ -1392,8 +1402,8 @@
     });
     return out;
   }
-  function makeCustomerQuote(){const c=activeCustomer(); const calc=allCalc(); const svc=customerServiceLines(); let lines=[]; lines.push('TREE SERVICE QUOTE'); lines.push(''); if(c){lines.push('Customer: '+(c.name||'')); lines.push('Property: '+(c.address||'')); if(c.phone)lines.push('Phone: '+c.phone); if(c.email)lines.push('Email: '+c.email); lines.push('');} const qn=(currentQuote.name||'').trim(); if(qn&&qn.toLowerCase()!=='new quote'){lines.push('Quote: '+qn); lines.push('');} lines.push('Services Included:'); if(svc.length)svc.forEach(s=>lines.push('- '+s)); else lines.push('- No services selected'); lines.push(''); const described=currentQuote.trees.filter(t=>String(t.description||'').trim()); if(described.length){lines.push('Scope of Work:'); described.forEach(t=>{const d=String(t.description).trim(); const label=(t.type&&t.type!=='Other')?t.type+': ':''; lines.push('- '+label+d);}); lines.push('');} lines.push('Tree count: '+totalTreeCount()); lines.push('Debris haul away: '+(currentQuote.trees.some(t=>t.haul==='Yes')?'Included where selected':'Not included')); lines.push(''); lines.push('Quote Price: '+money(calc.total)); const notes=String(state.settings.quoteNotes||'').trim(); if(notes){lines.push(''); lines.push('Notes:'); notes.split(/\r?\n/).filter(Boolean).forEach(n=>lines.push('- '+n.replace(/^[-•]\s*/,'')));} return lines.join('\n');}
-  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY',...(currentQuote.status==='Approved'&&currentQuote.approvedVia?['Approval: '+(currentQuote.approvedVia==='verbal'?'APPROVED VERBALLY (marked by hand)':'approved by customer link')+(currentQuote.approvedAt?' on '+new Date(currentQuote.approvedAt).toLocaleDateString():'')]:[]),'Total: '+money(calc.total),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${scopeName(trimScopeOf(t))})`:s===FENCE&&fenceFeet(t)?`${s} (${fenceFeet(t)} ft)`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)}${tc.hoursFromPrice?' (est. from price)':''} | Haul hrs: ${tc.haulHours.toFixed(2)} ${tc.trimList>0?` | Trim: ${money(tc.trimPrice)} (list ${money(tc.trimList)})`:''}${tc.fencePrice>0?` | Fence line: ${money(tc.fencePrice)}`:''} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
+  function makeCustomerQuote(){const c=activeCustomer(); const calc=allCalc(); const svc=customerServiceLines(); let lines=[]; lines.push('TREE SERVICE QUOTE'); lines.push(''); if(c){lines.push('Customer: '+(c.name||'')); lines.push('Property: '+(c.address||'')); if(c.phone)lines.push('Phone: '+c.phone); if(c.email)lines.push('Email: '+c.email); lines.push('');} const qn=(currentQuote.name||'').trim(); if(qn&&qn.toLowerCase()!=='new quote'){lines.push('Quote: '+qn); lines.push('');} lines.push('Services Included:'); if(svc.length)svc.forEach(s=>lines.push('- '+s)); else lines.push('- No services selected'); lines.push(''); const described=currentQuote.trees.filter(t=>String(t.description||'').trim()); if(described.length){lines.push('Scope of Work:'); described.forEach(t=>{const d=String(t.description).trim(); const label=(t.type&&t.type!=='Other')?t.type+': ':''; lines.push('- '+label+d);}); lines.push('');} lines.push('Tree count: '+totalTreeCount()); lines.push('Debris haul away: '+(currentQuote.trees.some(t=>t.haul==='Yes')?'Included where selected':'Not included')); lines.push(''); const tx=taxFor(currentQuote,calc.total); if(tx.pct>0){lines.push('Subtotal: '+money2(tx.subtotal)); lines.push('Sales tax ('+tx.pct+'%): '+money2(tx.tax)); lines.push('Total: '+money2(tx.total));} else lines.push('Quote Price: '+money(calc.total)); const notes=String(state.settings.quoteNotes||'').trim(); if(notes){lines.push(''); lines.push('Notes:'); notes.split(/\r?\n/).filter(Boolean).forEach(n=>lines.push('- '+n.replace(/^[-•]\s*/,'')));} return lines.join('\n');}
+  function makeInternalSummary(){const calc=allCalc(); let lines=['INTERNAL QUOTE SUMMARY',...(currentQuote.status==='Approved'&&currentQuote.approvedVia?['Approval: '+(currentQuote.approvedVia==='verbal'?'APPROVED VERBALLY (marked by hand)':'approved by customer link')+(currentQuote.approvedAt?' on '+new Date(currentQuote.approvedAt).toLocaleDateString():'')]:[]),'Total: '+money(calc.total),...(taxFor(currentQuote,calc.total).pct>0?['Sales tax ('+taxFor(currentQuote,calc.total).pct+'%): '+money2(taxFor(currentQuote,calc.total).tax),'Customer total with tax: '+money2(taxFor(currentQuote,calc.total).total)]:[]),'Tree labor: '+money(calc.treeLabor),'Haul away labor: '+money(calc.haulLabor),'Tree count: '+calc.treeCount,'Tree hours: '+calc.base.toFixed(2),'Haul away hours: '+calc.haul.toFixed(2),'']; currentQuote.trees.forEach((t,i)=>{const tc=treeCalc(t); const sv=services.filter(s=>t.services&&t.services[s]).map(s=>s===TRIM?`${s} (${scopeName(trimScopeOf(t))})`:s===FENCE&&fenceFeet(t)?`${s} (${fenceFeet(t)} ft)`:s).join(', ')||'No services selected'; lines.push(`Tree ${i+1}: ${t.type} | Qty: ${tc.qty} | ${Number(t.height)||0}ft/${Number(t.canopy)||0}ft/${Number(t.dbh)||0}in | Haul: ${t.haul} | Hours: ${tc.base.toFixed(2)}${tc.hoursFromPrice?' (est. from price)':''} | Haul hrs: ${tc.haulHours.toFixed(2)} ${tc.trimList>0?` | Trim: ${money(tc.trimPrice)} (list ${money(tc.trimList)})`:''}${tc.fencePrice>0?` | Fence line: ${money(tc.fencePrice)}`:''} | Total: ${money(tc.total)}${tc.manualActive?` [MANUAL PRICE — calc was ${money(tc.calcTotal)}]`:''}${tc.riskyHrs>0?` | ${tc.riskyHrs.toFixed(2)}h risky (+${money(tc.riskyUplift)})`:''} | ${sv}`)}); return lines.join('\n');}
   function makeToken(){
     // long unguessable token: 48 hex chars. Hex only, so no +/-_ to trip URLs or regex.
     const bytes=new Uint8Array(24); crypto.getRandomValues(bytes);
@@ -1521,7 +1531,7 @@
   }
   function hourLabel(h){h=Number(h); const ap=h>=12?'PM':'AM'; const h12=((h+11)%12)+1; return h12+':00 '+ap;}
   function renderSettings(){
-    ['standardRate','riskyRate','haulRatio','minCharge'].forEach(id=>{if($(id))$(id).value=state.settings[id]});
+    ['standardRate','riskyRate','haulRatio','minCharge','salesTaxPct'].forEach(id=>{if($(id))$(id).value=state.settings[id]});
     if($('quoteNotes'))$('quoteNotes').value=state.settings.quoteNotes||'';
     if($('crewLeadEmail'))$('crewLeadEmail').value=state.settings.crewLeadEmail||'';
     ['deadwoodRisky','hazardRisky','stormRisky'].forEach(k=>{if($(k))$(k).checked=!!state.settings[k]});
@@ -1575,7 +1585,7 @@
     const mab2=$('markApprovedBtn'); if(mab2)mab2.disabled=false;
   }
   function renderSummary(){const c=allCalc();
-    applyQuoteLock(); $('quoteName').value=currentQuote.name||''; $('quoteStatus').value=currentQuote.status||'Draft'; $('grandTotal').textContent=money(c.total); $('treeCount').textContent=c.treeCount+' trees'; $('hoursTotal').textContent=c.base.toFixed(2)+' tree hrs'; $('haulHoursTotal').textContent=c.haul.toFixed(2)+' haul hrs'; $('treeLabor').textContent=money(c.treeLabor); $('haulLabor').textContent=money(c.haulLabor); $('minChargeText').textContent=money(state.settings.minCharge)+(c.anyManual?' — off (manual pricing)':''); $('customerQuoteText').value=makeCustomerQuote(); $('internalSummaryText').value=makeInternalSummary();}
+    applyQuoteLock(); $('quoteName').value=currentQuote.name||''; $('quoteStatus').value=currentQuote.status||'Draft'; $('grandTotal').textContent=money(c.total); {const tx=taxFor(currentQuote,c.total); $('quoteTaxOn').checked=!!currentQuote.taxOn; $('quoteTaxLabel').textContent='Add sales tax to this quote ('+taxPct()+'%)'; $('taxLine').innerHTML=tx.pct>0?('before tax \u2022 + '+money2(tx.tax)+' sales tax = <b>'+money2(tx.total)+'</b> to the customer'):(currentQuote.taxOn?'Sales tax rate is 0% in Settings.':'No sales tax on this quote.');} $('treeCount').textContent=c.treeCount+' trees'; $('hoursTotal').textContent=c.base.toFixed(2)+' tree hrs'; $('haulHoursTotal').textContent=c.haul.toFixed(2)+' haul hrs'; $('treeLabor').textContent=money(c.treeLabor); $('haulLabor').textContent=money(c.haulLabor); $('minChargeText').textContent=money(state.settings.minCharge)+(c.anyManual?' — off (manual pricing)':''); $('customerQuoteText').value=makeCustomerQuote(); $('internalSummaryText').value=makeInternalSummary();}
   function renderAll(){renderCustomers(); renderCustomerDetails(); renderQuoteCustomer(); renderTrees(); renderSettings(); renderTreeTypes(); renderSummary(); renderTeamAccess(); if(!$('followup').classList.contains('hidden'))renderFollowUp(); if($('schedule')&&!$('schedule').classList.contains('hidden'))renderSchedule();}
   function esc(s){return String(s??'').replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))}
   function attr(s){return String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')}
