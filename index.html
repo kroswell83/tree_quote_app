@@ -623,7 +623,7 @@
   }
   function followUpRow({c,q,since},kind){
     const nameLine=`<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap"><b>${esc(c.name||'Unnamed Customer')}</b></div>`;
-    const detail=`<p style="margin:4px 0 0">${esc(c.address||'No address')}</p><p class="small" style="margin:2px 0 0">${esc(q.name&&q.name.toLowerCase()!=='new quote'?q.name+' \u2022 ':'')}${money(q.total||0)} \u2022 ${(kind==='declined'?'declined ':kind==='approved'?(q.approvedVia==='verbal'?'approved verbally ':'approved '):'sent ')+timeAgo(since)}</p>`;
+    const detail=`<p style="margin:4px 0 0">${esc(c.address||'No address')}</p><p class="small" style="margin:2px 0 0">${esc(q.name&&q.name.toLowerCase()!=='new quote'?q.name+' \u2022 ':'')}${money(q.total||0)} \u2022 ${(kind==='declined'?'declined ':kind==='approved'?(q.approvedVia==='verbal'?'approved verbally ':'approved '):'sent ')+timeAgo(since)}${kind==='approved'&&q.expectedDate?' \u2022 customer told '+esc(prettyDate(parseYmd(q.expectedDate))):''}</p>`;
     let actions;
     if(kind==='approved'){
       actions=`<button class="btn good" onclick="openScheduleDialog('${c.id}','${q.id}')">Schedule</button><button class="btn" onclick="markJobComplete('${c.id}','${q.id}')">Mark Complete</button><button class="btn" onclick="openFollowUpQuote('${c.id}','${q.id}')">Open Quote</button>`;
@@ -657,40 +657,62 @@
     try{currentQuote=clone(q); activeCustomerId=c.id; return makeCustomerQuote();}
     finally{currentQuote=keepQ; activeCustomerId=keepC;}
   }
-  function approveConfirmText(c){
-    const to=(c&&c.email||'').trim();
-    return 'Mark this quote approved? It moves to Ready to Schedule.\n\n'+(to?'A confirmation with the approved quote will be emailed to '+to+'.':'This customer has no email on file, so no confirmation email will be sent.');
-  }
-  async function emailApprovalConfirmation(c,quoteText){
+  function longDate(key){return parseYmd(key).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'});}
+  async function emailApprovalConfirmation(c,quoteText,firstDay){
     const to=(c&&c.email||'').trim(); if(!to)return;
     try{
       const first=String(c.name||'').trim().split(/\s+/)[0];
-      const text=(first?'Hi '+first+',':'Hello,')+'\n\nThank you! This confirms your tree service quote is approved. We will be in touch to get your job on the schedule.\n\n----------------------------------------\n'+quoteText+'\n----------------------------------------';
+      const when=firstDay?'Your service is scheduled for '+longDate(firstDay)+'.':'We will be in touch to get your job on the schedule.';
+      const text=(first?'Hi '+first+',':'Hello,')+'\n\nThank you! This confirms your tree service quote is approved. '+when+'\n\n----------------------------------------\n'+quoteText+'\n----------------------------------------';
       const replyTo=(state.settings.replyToEmail||'').trim()||undefined;
       const res=await fetch('/api/send-quote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to,subject:'Your Tree Service Quote Is Approved',text,replyTo})});
       const data=await res.json().catch(()=>({}));
       if(!res.ok)throw new Error(data.error||('Send failed ('+res.status+')'));
     }catch(e){alert('The quote is marked approved, but the confirmation email to '+to+' did not send: '+e.message);}
   }
+  // Mark Approved opens a small box: optional first day on site, and who gets the confirmation email.
+  let approveTarget=null;
+  function openApproveDialog(c,target){
+    approveTarget=target;
+    const to=(c&&c.email||'').trim();
+    $('approveDlgTitle').textContent='Mark approved \u2014 '+(c.name||'Customer');
+    $('approveDlgDate').value='';
+    $('approveDlgNote').textContent=to
+      ?'A confirmation with the approved quote will be emailed to '+to+'. If you enter a date it will say "Your service is scheduled for" that day.'
+      :'This customer has no email on file, so no confirmation email will be sent.';
+    $('approveDialog').classList.remove('hidden');
+  }
+  window.closeApproveDialog=function(){$('approveDialog').classList.add('hidden'); approveTarget=null;}
+  window.confirmApproveDialog=function(){
+    if(!approveTarget)return;
+    const tgt=approveTarget, day=$('approveDlgDate').value||'';
+    if(day&&day<ymd(new Date())&&!confirm('That date is in the past. Use it anyway?'))return;
+    closeApproveDialog();
+    if(tgt.current){
+      const cust=state.customers.find(x=>x.id===currentQuote.customerId&&!x.deleted); if(!cust)return;
+      stampVerbalApproval(currentQuote); if(day)currentQuote.expectedDate=day; else delete currentQuote.expectedDate; quoteEditUnlocked=false;
+      persistCurrentQuote(); saveLocal(); saveNow(); renderAll();
+      emailApprovalConfirmation(cust,customerQuoteTextFor(cust,currentQuote),day);
+    } else {
+      const c=state.customers.find(x=>x.id===tgt.cid); if(!c)return;
+      const q=(c.quotes||[]).find(x=>x.id===tgt.qid); if(!q)return;
+      stampVerbalApproval(q); if(day)q.expectedDate=day; else delete q.expectedDate; q.updatedAt=q.approvedAt; c.updatedAt=q.approvedAt;
+      if(currentQuote&&currentQuote.id===tgt.qid)quoteEditUnlocked=false;
+      adoptSaved(c,q);
+      saveLocal(); saveNow(); renderAll();
+      emailApprovalConfirmation(c,customerQuoteTextFor(c,q),day);
+    }
+  }
   window.markApprovedFromList=function(cid,qid){
     const c=state.customers.find(x=>x.id===cid); if(!c)return;
     const q=(c.quotes||[]).find(x=>x.id===qid); if(!q)return;
-    if(!confirm(approveConfirmText(c)))return;
-    stampVerbalApproval(q); q.updatedAt=q.approvedAt; c.updatedAt=q.approvedAt;
-    if(currentQuote&&currentQuote.id===qid){currentQuote.status='Approved'; currentQuote.approvedAt=q.approvedAt; currentQuote.approvedVia='verbal'; quoteEditUnlocked=false;}
-    adoptSaved(c,q);
-    saveLocal(); saveNow(); renderAll();
-    emailApprovalConfirmation(c,customerQuoteTextFor(c,q));
+    openApproveDialog(c,{cid,qid});
   }
   window.markCurrentQuoteApproved=function(){
     if(!currentQuote)return;
     if(!currentQuote.customerId||!state.customers.some(x=>x.id===currentQuote.customerId&&!x.deleted))return alert('This quote is not attached to a customer yet. Start it from a customer first.');
     if(!(currentQuote.trees||[]).length)return alert('Add at least one tree before marking this approved.');
-    const cust=state.customers.find(x=>x.id===currentQuote.customerId&&!x.deleted);
-    if(!confirm(approveConfirmText(cust)))return;
-    stampVerbalApproval(currentQuote); quoteEditUnlocked=false;
-    persistCurrentQuote(); saveLocal(); saveNow(); renderAll();
-    emailApprovalConfirmation(cust,customerQuoteTextFor(cust,currentQuote));
+    openApproveDialog(state.customers.find(x=>x.id===currentQuote.customerId&&!x.deleted),{current:true});
   }
   // inline handlers can only reach window functions, not this module's variables
   window.setQuoteName=function(v){currentQuote.name=v; scheduleSave(); if($('customerQuoteText'))$('customerQuoteText').value=makeCustomerQuote();}
@@ -954,9 +976,9 @@
         sheet.innerHTML=`Crew split: <b>1 man</b> ${r(1)}h · <b>2 man</b> ${r(2)}h · <b>3 man</b> ${r(3)}h`;
       } else sheet.innerHTML='';
     }
-    $('schedDlgDate').value=q.scheduledDate||ymd(new Date());
+    $('schedDlgDate').value=q.scheduledDate||q.expectedDate||ymd(new Date());
     $('schedDlgStart').value=q.startTime||'08:00';
-    $('schedDlgEndDate').value=q.scheduledEndDate||q.scheduledDate||ymd(new Date());
+    $('schedDlgEndDate').value=q.scheduledEndDate||q.scheduledDate||q.expectedDate||ymd(new Date());
     $('schedDlgEnd').value=q.endTime||'12:00';
     updateSpanNote();
     const ecb=$('schedDlgEmailCrew'), ect=$('schedDlgEmailCrewText'), cle=crewEmail();
@@ -1231,7 +1253,7 @@
     quoteEditUnlocked=true;
     const oldToken=currentQuote.approvalToken;
     currentQuote.status='Draft';
-    currentQuote.reopenedAt=new Date().toISOString();   // deliberate reopen: the only thing allowed to undo an approval
+    currentQuote.reopenedAt=new Date().toISOString(); delete currentQuote.expectedDate;   // deliberate reopen: the only thing allowed to undo an approval
     currentQuote.approvalToken='';          // old approval link no longer applies
     if(wasSent&&oldToken)voidApproval(oldToken);   // kill the link sitting in the customer's inbox
     persistCurrentQuote(); saveLocal(); scheduleSave(); renderAll();
@@ -1591,6 +1613,19 @@
   function attr(s){return String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')}
   loadLocal(); ensureSettings(); migrateAll(); if(state.customers.length===0){state.customers.push({id:'samplecustomer',name:'Sample Customer',address:'123 Live Oak Dr, Georgetown, TX',phone:'',email:'',notes:'',quotes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}); activeCustomerId='samplecustomer'} if(currentQuote.trees.length===0){currentQuote.customerId=activeCustomerId; currentQuote.trees.push({id:'sampletree',type:'Live Oak',qty:1,height:35,dbh:18,canopy:35,haul:'Yes',hazardCount:1,removalRisky:'No',trimScope:'Basic',services:{[TRIM]:true}});} syncBase(); setupFirebase(); renderAll();
 </script>
+  <div id="approveDialog" class="hidden" style="position:fixed;inset:0;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:14px;z-index:50">
+    <div class="card" style="max-width:420px;width:100%;box-sizing:border-box;overflow:hidden">
+      <h3 id="approveDlgTitle" style="margin:0 0 10px">Mark approved</h3>
+      <p class="small" style="margin:0">It moves to Ready to Schedule.</p>
+      <label>First day you'll be there <span class="small" style="font-weight:400">(optional)</span></label>
+      <input id="approveDlgDate" type="date" style="display:block;width:100%;box-sizing:border-box" />
+      <p class="small" id="approveDlgNote" style="margin-top:8px"></p>
+      <div class="actions" style="margin-top:14px">
+        <button class="btn good" id="approveDlgOk" onclick="confirmApproveDialog()">Mark Approved</button>
+        <button class="btn" onclick="closeApproveDialog()">Cancel</button>
+      </div>
+    </div>
+  </div>
   <div id="scheduleDialog" class="hidden" style="position:fixed;inset:0;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:14px;z-index:50">
     <div class="card" style="max-width:420px;width:100%;box-sizing:border-box;overflow:hidden">
       <h3 id="schedDlgTitle" style="margin:0 0 10px">Schedule</h3>
