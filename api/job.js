@@ -9,6 +9,7 @@ const base = () =>
   `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
 const gv = (x) => (x ? (x.stringValue ?? x.integerValue ?? x.doubleValue ?? '') : '');
+const usd = (n) => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 // GET  /api/job?t=TOKEN              -> job details for the crew page (no price)
 // POST /api/job  {t, action}         -> action 'complete'
@@ -93,7 +94,11 @@ export default async function handler(req, res) {
             (gv(f.customerEmail) ? 'Email: ' + gv(f.customerEmail) + '\n' : 'Email: (none on file)\n') +
             (gv(f.customerPhone) ? 'Phone: ' + gv(f.customerPhone) + '\n' : '') +
             (gv(f.property) ? 'Property: ' + gv(f.property) + '\n' : '') +
-            'Invoice amount: $' + Math.round(total).toLocaleString() + '\n\n' +
+            (Number(gv(f.taxPct) || 0) > 0
+              ? 'Subtotal: ' + usd(total) + '\n' +
+                'Sales tax (' + Number(gv(f.taxPct)) + '%): ' + usd(gv(f.taxAmount)) + '\n' +
+                'Invoice total: ' + usd(gv(f.totalWithTax)) + '\n\n'
+              : 'Invoice amount: $' + Math.round(total).toLocaleString() + '\n\n') +
             (gv(f.scopeText) ? 'Work completed:\n' + gv(f.scopeText) + '\n\n' : '') +
             'Marked complete: ' + when + ' (Central)';
           const er = await fetch('https://api.resend.com/emails', {
